@@ -134,7 +134,9 @@ function notifyIfChanged(): void {
     next.isTabHidden === cachedSnapshot.isTabHidden &&
     next.disableTransitions === cachedSnapshot.disableTransitions &&
     next.settings.quality === cachedSnapshot.settings.quality &&
-    next.settings.backgroundMode === cachedSnapshot.settings.backgroundMode
+    next.settings.backgroundMode === cachedSnapshot.settings.backgroundMode &&
+    next.settings.renderScale === cachedSnapshot.settings.renderScale &&
+    next.settings.foregroundFpsCap === cachedSnapshot.settings.foregroundFpsCap
   ) {
     return;
   }

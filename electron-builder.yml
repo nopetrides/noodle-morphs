@@ -1,0 +1,27 @@
+appId: com.nopetrides.noodlemorphs
+productName: Noodle Morphs
+copyright: Copyright © 2026 nopetrides
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - "!electron/README.md"
+  - "!electron/launch.cjs"
+  - "!node_modules/**/*"
+  - node_modules/steamworks.js/**/*
+extraMetadata:
+  main: electron/main.cjs
+asar: true
+asarUnpack:
+  - "**/node_modules/steamworks.js/**"
+win:
+  target:
+    - dir
+    - portable
+  artifactName: "${productName}-${version}-win-${arch}.${ext}"
+linux:
+  target:
+    - dir
+  category: Game

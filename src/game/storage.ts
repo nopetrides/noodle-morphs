@@ -23,6 +23,7 @@ import {
   LOCI_ORDER,
   LOCUS_DEFINITIONS,
 } from './genetics';
+import { mirrorStorageDelete, mirrorStorageWrite } from '../platform/bridge';
 import { cleanModAlleles, findMissingModPacks } from './modPacks';
 import type {
   AllelePair,
@@ -786,8 +787,11 @@ export function setLastActiveSlotId(slotId: SaveSlotId | null): void {
     if (typeof window === 'undefined' || !window.localStorage) return;
     if (slotId === null) {
       window.localStorage.removeItem(ACTIVE_SLOT_KEY);
+      mirrorStorageDelete(ACTIVE_SLOT_KEY);
     } else {
-      window.localStorage.setItem(ACTIVE_SLOT_KEY, String(slotId));
+      const val = String(slotId);
+      window.localStorage.setItem(ACTIVE_SLOT_KEY, val);
+      mirrorStorageWrite(ACTIVE_SLOT_KEY, val);
     }
   } catch {
     // Ignore
@@ -811,8 +815,13 @@ export function saveToSlot(slotId: SaveSlotId, state: SaveableGameState, now = D
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const compact = encodeSaveStateV2(state, now);
-    window.localStorage.setItem(getSlotStorageKey(slotId), JSON.stringify(compact));
-    window.localStorage.setItem(ACTIVE_SLOT_KEY, String(slotId));
+    const serialized = JSON.stringify(compact);
+    const slotKey = getSlotStorageKey(slotId);
+    const activeVal = String(slotId);
+    window.localStorage.setItem(slotKey, serialized);
+    window.localStorage.setItem(ACTIVE_SLOT_KEY, activeVal);
+    mirrorStorageWrite(slotKey, serialized);
+    mirrorStorageWrite(ACTIVE_SLOT_KEY, activeVal);
   } catch {
     // Ignore quota or storage restriction errors silently
   }
@@ -821,7 +830,9 @@ export function saveToSlot(slotId: SaveSlotId, state: SaveableGameState, now = D
 export function deleteSaveSlot(slotId: SaveSlotId): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.removeItem(getSlotStorageKey(slotId));
+    const slotKey = getSlotStorageKey(slotId);
+    window.localStorage.removeItem(slotKey);
+    mirrorStorageDelete(slotKey);
     if (getLastActiveSlotId() === slotId) {
       const nextMostRecent = getMostRecentSaveSlot();
       setLastActiveSlotId(nextMostRecent);
@@ -893,9 +904,12 @@ export function clearSavedState(): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     for (const slotId of SAVE_SLOT_IDS) {
-      window.localStorage.removeItem(getSlotStorageKey(slotId));
+      const slotKey = getSlotStorageKey(slotId);
+      window.localStorage.removeItem(slotKey);
+      mirrorStorageDelete(slotKey);
     }
     window.localStorage.removeItem(ACTIVE_SLOT_KEY);
+    mirrorStorageDelete(ACTIVE_SLOT_KEY);
     window.localStorage.removeItem(STORAGE_KEY_V2);
     window.localStorage.removeItem(LEGACY_STORAGE_KEY_V1);
   } catch {

@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
 import {
+  computeEffectiveCanvasDpr,
   DEFAULT_RENDER_SETTINGS,
   RENDER_QUALITY_ORDER,
   RENDER_QUALITY_PROFILES,
@@ -36,6 +41,8 @@ test('normalizeRenderSettings falls back to safe defaults for missing or invalid
       assert.deepEqual(normalizeRenderSettings({ quality, backgroundMode }), {
         quality,
         backgroundMode,
+        renderScale: 1,
+        foregroundFpsCap: 'auto',
       });
     }
   }
@@ -186,5 +193,87 @@ test('frameClock provides a single unified targetFps authority across quality, f
     unsubscribe();
     __setFrameClockEnvironmentForTest(true, false);
     setFrameClockSettings(DEFAULT_RENDER_SETTINGS);
+  }
+});
+
+test('desktop renderScale and foregroundFpsCap normalize and compute effective DPR & FPS cleanly', () => {
+  // Invalid values clamp back to safe defaults
+  const norm = normalizeRenderSettings({
+    quality: 'high',
+    backgroundMode: 'eco',
+    renderScale: 0.33 as never,
+    foregroundFpsCap: 999 as never,
+  });
+  assert.equal(norm.renderScale, 1);
+  assert.equal(norm.foregroundFpsCap, 'auto');
+
+  // Effective DPR scales cleanly with renderScale while keeping >= 0.5 floor
+  assert.equal(
+    computeEffectiveCanvasDpr(2, { quality: 'ultra', backgroundMode: 'eco', renderScale: 1 }),
+    2
+  );
+  assert.equal(
+    computeEffectiveCanvasDpr(2, { quality: 'ultra', backgroundMode: 'eco', renderScale: 0.75 }),
+    1.5
+  );
+  assert.equal(
+    computeEffectiveCanvasDpr(1, { quality: 'low', backgroundMode: 'eco', renderScale: 0.5 }),
+    0.5
+  );
+
+  // Explicit desktop FPS cap overrides focused preset FPS while still obeying hidden/unfocused rules
+  const cap120 = {
+    quality: 'low' as const,
+    backgroundMode: 'eco' as const,
+    renderScale: 1 as const,
+    foregroundFpsCap: 120 as const,
+  };
+  assert.equal(getEffectiveTargetFps(cap120, true, false), 120);
+  assert.equal(getEffectiveTargetFps(cap120, false, false), 5);
+  assert.equal(getEffectiveTargetFps(cap120, true, true), 0);
+});
+
+test('electron storageStore writes atomically, rotates backups outside saves/, and enforces key allowlist', () => {
+  const require = createRequire(import.meta.url);
+  const { createDesktopStorageStore } = require('../../electron/storageStore.cjs') as {
+    createDesktopStorageStore: (dir: string) => {
+      loadAllKeys: () => Record<string, string>;
+      writeKey: (key: string, value: string) => boolean;
+      deleteKey: (key: string) => boolean;
+      loadWindowSettings: () => { mode: string; width: number; height: number } | null;
+      saveWindowSettings: (s: { mode: string; width: number; height: number }) => boolean;
+    };
+  };
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noodle-morphs-store-'));
+  try {
+    const store = createDesktopStorageStore(tmpDir);
+
+    // Reject arbitrary / path-traversal keys strictly
+    assert.equal(store.writeKey('../evil.txt', 'bad'), false);
+    assert.equal(store.writeKey('arbitrary_key', 'bad'), false);
+
+    // First write creates saves/slot_1.json; second write rotates previous save to backups/slot_1.bak.json
+    assert.equal(store.writeKey('morpharium_save_slot_1', '{"v":2,"gen":1}'), true);
+    assert.equal(store.writeKey('morpharium_save_slot_1', '{"v":2,"gen":2}'), true);
+    assert.equal(store.writeKey('morpharium_render_settings_v1', '{"quality":"ultra"}'), true);
+
+    const loaded = store.loadAllKeys();
+    assert.equal(loaded.morpharium_save_slot_1, '{"v":2,"gen":2}');
+    assert.equal(loaded.morpharium_render_settings_v1, '{"quality":"ultra"}');
+
+    const backupPath = path.join(tmpDir, 'backups', 'slot_1.bak.json');
+    assert.equal(fs.existsSync(backupPath), true);
+    assert.equal(fs.readFileSync(backupPath, 'utf8'), '{"v":2,"gen":1}');
+
+    // Window settings persist outside saves/
+    assert.equal(store.saveWindowSettings({ mode: 'borderless', width: 1920, height: 1080 }), true);
+    assert.deepEqual(store.loadWindowSettings(), { mode: 'borderless', width: 1920, height: 1080 });
+
+    // Delete removes slot cleanly
+    assert.equal(store.deleteKey('morpharium_save_slot_1'), true);
+    assert.equal(store.loadAllKeys().morpharium_save_slot_1, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
