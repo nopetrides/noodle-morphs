@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { getFrameRateSnapshot, subscribeFrameRate, subscribeFrameTick } from '../game/frameClock';
 import { terminateIdleSkinWorkers } from '../game/renderScheduler';
 import {
+  computeEffectiveCanvasDpr,
   DEFAULT_RENDER_SETTINGS,
   getRenderQualityProfile,
   type RenderSettings,
@@ -102,7 +103,15 @@ export function TerrariumCanvas({
   useEffect(() => {
     applyQualityRef.current?.();
     wakeLoopRef.current?.();
-  }, [phase, isOccluded, heatLampOn, renderSettings.quality, renderSettings.backgroundMode]);
+  }, [
+    phase,
+    isOccluded,
+    heatLampOn,
+    renderSettings.quality,
+    renderSettings.backgroundMode,
+    renderSettings.renderScale,
+    renderSettings.foregroundFpsCap,
+  ]);
 
   useEffect(() => {
     const staticCanvas = staticCanvasRef.current;
@@ -115,18 +124,17 @@ export function TerrariumCanvas({
 
     let width = liveCanvas.clientWidth || window.innerWidth;
     let height = liveCanvas.clientHeight || window.innerHeight;
-    let dpr = Math.min(
-      window.devicePixelRatio || 1,
-      getRenderQualityProfile(renderSettingsRef.current.quality).maxDpr
-    );
+    let dpr = computeEffectiveCanvasDpr(window.devicePixelRatio || 1, renderSettingsRef.current);
     let staticDirty = true;
     let lastStaticLamp = heatLampRef.current;
 
     const resize = () => {
       width = liveCanvas.clientWidth || window.innerWidth;
       height = liveCanvas.clientHeight || window.innerHeight;
-      const profile = getRenderQualityProfile(renderSettingsRef.current.quality);
-      const nextDpr = Math.min(window.devicePixelRatio || 1, profile.maxDpr);
+      const nextDpr = computeEffectiveCanvasDpr(
+        window.devicePixelRatio || 1,
+        renderSettingsRef.current
+      );
       const pw = Math.round(width * nextDpr);
       const ph = Math.round(height * nextDpr);
       if (dpr !== nextDpr || staticCanvas.width !== pw || staticCanvas.height !== ph) {

@@ -1,3 +1,37 @@
+export type DesktopWindowMode = 'windowed' | 'borderless';
+
+export interface DesktopResolutionOption {
+  width: number;
+  height: number;
+  label: string;
+}
+
+export interface DesktopWindowSettings {
+  mode: DesktopWindowMode;
+  width: number;
+  height: number;
+  availableResolutions: DesktopResolutionOption[];
+}
+
+export interface DesktopWindowUpdate {
+  mode: DesktopWindowMode;
+  width: number;
+  height: number;
+}
+
+export interface PlatformCapabilities {
+  isDesktop: boolean;
+  isPackagedRelease: boolean;
+  nativeStorage: boolean;
+  windowManagement: boolean;
+  internalRenderScale: boolean;
+  desktopFpsCap: boolean;
+  steam: boolean;
+  workshop: boolean;
+  steamOverlay: boolean;
+  diagnosticsHud: boolean;
+}
+
 export interface DesktopSteamDiagnostics {
   available: boolean;
   appId: number;
@@ -11,18 +45,28 @@ export interface DesktopSteamDiagnostics {
 
 export interface DesktopDiagnostics {
   runtime: 'electron';
+  isPackaged: boolean;
+  showDiagnosticsHud: boolean;
   electronVersion: string;
   chromeVersion: string;
   platform: string;
+  userDataPath: string;
   gpuFeatures: Record<string, string>;
   steam: DesktopSteamDiagnostics;
 }
 
 export interface NoodleMorphsDesktopBridge {
+  getCapabilities: () => Promise<PlatformCapabilities>;
   getDiagnostics: () => Promise<DesktopDiagnostics>;
+  getWindowSettings: () => Promise<DesktopWindowSettings>;
+  setWindowSettings: (next: DesktopWindowUpdate) => Promise<DesktopWindowSettings>;
+  storageLoadAll: () => Promise<Record<string, string>>;
+  storageWrite: (key: string, value: string) => Promise<boolean>;
+  storageDelete: (key: string) => Promise<boolean>;
   openSteamOverlay: () => Promise<{ ok: boolean; error?: string }>;
   setTargetFps: (fps: number) => void;
   setOverlayKeepAlive: (active: boolean) => void;
+  onAppSuspend: (listener: () => void) => () => void;
   quitApp: () => Promise<void>;
 }
 

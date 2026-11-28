@@ -1,12 +1,21 @@
-import { useState } from 'react';
-import { FolderOpen, Gauge, Monitor, Save, Wrench } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { FolderOpen, Gauge, Maximize2, Monitor, Save, Sliders, Wrench } from 'lucide-react';
 import { getGameModeLabel, type GameConfig, type SaveSlotId } from '../game/contentFlags';
 import {
   type BackgroundRenderMode,
+  FOREGROUND_FPS_CAP_OPTIONS,
   getRenderQualityProfile,
+  INTERNAL_RENDER_SCALE_OPTIONS,
   RENDER_QUALITY_ORDER,
   type RenderSettings,
 } from '../game/renderSettings';
+import {
+  type DesktopWindowSettings,
+  getCachedDesktopWindowSettings,
+  getPlatformCapabilities,
+  updateDesktopWindowSettings,
+} from '../platform/bridge';
+import { getDesktopBridge } from '../platform/desktopBridge';
 
 interface PauseModalProps {
   activeSlotId: SaveSlotId | null;
@@ -48,8 +57,47 @@ export function PauseModal({
   onResetTerrarium,
 }: PauseModalProps) {
   const [confirmReset, setConfirmReset] = useState(false);
+  const caps = getPlatformCapabilities();
+  const [windowSettings, setWindowSettings] = useState<DesktopWindowSettings | null>(() =>
+    getCachedDesktopWindowSettings()
+  );
+
+  useEffect(() => {
+    if (!caps.windowManagement) return;
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    let cancelled = false;
+    bridge
+      .getWindowSettings()
+      .then((ws) => {
+        if (!cancelled) setWindowSettings(ws);
+      })
+      .catch(() => {
+        // Ignore IPC error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [caps.windowManagement]);
+
   const qualityIndex = Math.max(0, RENDER_QUALITY_ORDER.indexOf(renderSettings.quality));
   const activeProfile = getRenderQualityProfile(renderSettings.quality);
+  const activeRenderScale = renderSettings.renderScale ?? 1;
+  const activeFpsCap = renderSettings.foregroundFpsCap ?? 'auto';
+
+  const handleWindowModeChange = (mode: 'windowed' | 'borderless') => {
+    const curW = windowSettings?.width ?? 1280;
+    const curH = windowSettings?.height ?? 800;
+    void updateDesktopWindowSettings({ mode, width: curW, height: curH }).then((updated) => {
+      if (updated) setWindowSettings(updated);
+    });
+  };
+
+  const handleResolutionChange = (width: number, height: number) => {
+    void updateDesktopWindowSettings({ mode: 'windowed', width, height }).then((updated) => {
+      if (updated) setWindowSettings(updated);
+    });
+  };
 
   return (
     <div
@@ -162,9 +210,147 @@ export function PauseModal({
               ))}
             </div>
             <p className="text-[10px] text-[#9E8F7B]">
-              Hidden browser tabs always pause rendering automatically to protect GPU memory.
+              Hidden tabs/minimized windows always pause rendering automatically to protect GPU memory.
             </p>
           </div>
+
+          {/* Desktop-Only Display Controls (strictly hidden on Web) */}
+          {(caps.windowManagement || caps.internalRenderScale || caps.desktopFpsCap) && (
+            <div
+              data-testid="pause-desktop-display-section"
+              className="pt-2.5 border-t border-[#D8BC87]/18 space-y-2.5"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[#EFE5D6]">
+                <Maximize2 className="w-3.5 h-3.5 text-[#D9A754]" aria-hidden="true" />
+                <span>Desktop Display</span>
+              </div>
+
+              {caps.windowManagement && windowSettings && (
+                <>
+                  <div className="grid grid-cols-2 gap-1 bg-[#1A1511] p-1 rounded-lg border border-[#D8BC87]/15">
+                    {(
+                      [
+                        { id: 'windowed', label: 'Windowed' },
+                        { id: 'borderless', label: 'Borderless' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`pause-win-mode-${opt.id}`}
+                        onClick={() => handleWindowModeChange(opt.id)}
+                        className={`py-1 px-2 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                          windowSettings.mode === opt.id
+                            ? 'bg-[#D9A754] text-[#1C1610] font-semibold'
+                            : 'text-[#B3A490] hover:text-[#F5EFE4]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {windowSettings.mode === 'windowed' && (
+                    <label className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-[#B3A490]">Window Size</span>
+                      <select
+                        data-testid="pause-resolution-select"
+                        value={`${windowSettings.width}x${windowSettings.height}`}
+                        onChange={(e) => {
+                          const [wStr, hStr] = e.target.value.split('x');
+                          const w = Number(wStr);
+                          const h = Number(hStr);
+                          if (w >= 960 && h >= 600) handleResolutionChange(w, h);
+                        }}
+                        className="px-2 py-1 rounded-md bg-[#1A1511] border border-[#D8BC87]/25 text-[#F5EFE4] font-mono-code text-[11px]"
+                      >
+                        {!windowSettings.availableResolutions.some(
+                          (r) => r.width === windowSettings.width && r.height === windowSettings.height
+                        ) && (
+                          <option value={`${windowSettings.width}x${windowSettings.height}`}>
+                            {windowSettings.width}×{windowSettings.height} (Custom)
+                          </option>
+                        )}
+                        {windowSettings.availableResolutions.map((res) => (
+                          <option key={res.label} value={`${res.width}x${res.height}`}>
+                            {res.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </>
+              )}
+
+              {caps.internalRenderScale && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="inline-flex items-center gap-1 text-[#B3A490]">
+                      <Sliders className="w-3 h-3 text-[#7AE0D4]" aria-hidden="true" />
+                      <span>Canvas Render Scale</span>
+                    </span>
+                    <span className="font-mono-code text-[#E6BE70]">
+                      {Math.round(activeRenderScale * 100)}%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 bg-[#1A1511] p-1 rounded-lg border border-[#D8BC87]/15">
+                    {INTERNAL_RENDER_SCALE_OPTIONS.map((scale) => (
+                      <button
+                        key={scale}
+                        type="button"
+                        data-testid={`pause-render-scale-${Math.round(scale * 100)}`}
+                        onClick={() =>
+                          onChangeRenderSettings({ ...renderSettings, renderScale: scale })
+                        }
+                        className={`py-1 rounded text-[11px] font-mono-code cursor-pointer transition-colors ${
+                          activeRenderScale === scale
+                            ? 'bg-[#56B8B0] text-[#102022] font-semibold'
+                            : 'text-[#B3A490] hover:text-[#F5EFE4]'
+                        }`}
+                      >
+                        {Math.round(scale * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[10px] text-[#8F806E]">
+                    Scales vivarium pixels while keeping menus &amp; HUD text native-sharp.
+                  </p>
+                </div>
+              )}
+
+              {caps.desktopFpsCap && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[#B3A490]">Foreground FPS Cap</span>
+                    <span className="font-mono-code text-[#E6BE70]">
+                      {activeFpsCap === 'auto'
+                        ? `Auto (${activeProfile.foregroundFps})`
+                        : `${activeFpsCap} FPS`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 bg-[#1A1511] p-1 rounded-lg border border-[#D8BC87]/15">
+                    {FOREGROUND_FPS_CAP_OPTIONS.map((cap) => (
+                      <button
+                        key={String(cap)}
+                        type="button"
+                        data-testid={`pause-fps-cap-${String(cap)}`}
+                        onClick={() =>
+                          onChangeRenderSettings({ ...renderSettings, foregroundFpsCap: cap })
+                        }
+                        className={`py-1 rounded text-[11px] font-mono-code cursor-pointer transition-colors ${
+                          activeFpsCap === cap
+                            ? 'bg-[#D9A754] text-[#1C1610] font-semibold'
+                            : 'text-[#B3A490] hover:text-[#F5EFE4]'
+                        }`}
+                      >
+                        {cap === 'auto' ? 'Auto' : cap}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-2.5">

@@ -1,3 +1,4 @@
+import { mirrorStorageWrite } from '../platform/bridge';
 import { syncGrayscaleMapToWorkers, unsyncGrayscaleMapFromWorkers } from './renderScheduler';
 import { globalSkinCache } from './skinCache';
 import {
@@ -852,7 +853,9 @@ function persistInstalledPacksToStorage(): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const list = Array.from(installedPacks.values());
-    window.localStorage.setItem(MOD_PACKS_STORAGE_KEY, JSON.stringify(list));
+    const serialized = JSON.stringify(list);
+    window.localStorage.setItem(MOD_PACKS_STORAGE_KEY, serialized);
+    mirrorStorageWrite(MOD_PACKS_STORAGE_KEY, serialized);
   } catch {
     // Ignore storage quota errors in restricted frames
   }

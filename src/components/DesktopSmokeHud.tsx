@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Activity, ChevronDown, ChevronUp, Monitor, Sparkles } from 'lucide-react';
+import { getPlatformCapabilities } from '../platform/bridge';
 import {
   consumeTerrariumFrameCount,
   type DesktopDiagnostics,
@@ -7,18 +8,20 @@ import {
 } from '../platform/desktopBridge';
 
 /**
- * Lightweight Phase 1.5 desktop smoke-test HUD (renders ONLY inside Electron).
- * Displays GPU Canvas2D acceleration status, rolling FPS, and Steamworks / Overlay status.
+ * Lightweight desktop diagnostics HUD (renders ONLY in unpackaged Electron Dev previews
+ * or when launched with `--diagnostics`; strictly hidden on Web and packaged Release `.exe` builds).
  */
 export function DesktopSmokeHud() {
   const bridge = getDesktopBridge();
+  const caps = getPlatformCapabilities();
+  const enabled = Boolean(bridge && caps.diagnosticsHud);
   const [diag, setDiag] = useState<DesktopDiagnostics | null>(null);
   const [expanded, setExpanded] = useState(true);
   const [fps, setFps] = useState<number>(0);
   const [overlayMsg, setOverlayMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!bridge) return;
+    if (!enabled || !bridge) return;
     let cancelled = false;
     bridge
       .getDiagnostics()
@@ -31,10 +34,10 @@ export function DesktopSmokeHud() {
     return () => {
       cancelled = true;
     };
-  }, [bridge]);
+  }, [enabled, bridge]);
 
   useEffect(() => {
-    if (!bridge) return;
+    if (!enabled) return;
     // Reset counter on mount and sample actual TerrariumCanvas redraws/sec without spinning an extra rAF loop
     consumeTerrariumFrameCount();
     let lastSample = performance.now();
@@ -46,9 +49,9 @@ export function DesktopSmokeHud() {
       setFps(Math.round((frames * 1000) / elapsed));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [bridge]);
+  }, [enabled]);
 
-  if (!bridge) return null;
+  if (!enabled || !bridge) return null;
 
   const canvasStatus = diag?.gpuFeatures?.['2d_canvas'] ?? diag?.gpuFeatures?.canvas ?? 'checking…';
   const canvasOk = canvasStatus.startsWith('enabled');

@@ -80,6 +80,7 @@ import {
   saveRenderSettings,
   type RenderSettings,
 } from './game/renderSettings';
+import { subscribePlatformSuspend } from './platform/bridge';
 import { getDesktopBridge } from './platform/desktopBridge';
 import { globalSkinCache } from './game/skinCache';
 import {
@@ -386,13 +387,25 @@ export default function App() {
     document.body.dataset.state = phase;
   }, [phase]);
 
+  // Flush active save immediately before OS sleep / Steam Deck suspend or window unload
+  useEffect(() => {
+    const flush = () => latestSaveSnapshotRef.current?.();
+    const unsubSuspend = subscribePlatformSuspend(flush);
+    window.addEventListener('beforeunload', flush);
+    return () => {
+      unsubSuspend();
+      window.removeEventListener('beforeunload', flush);
+    };
+  }, []);
+
   const displayedIds = useMemo(
     () => snakes.filter((s) => s.onDisplay).map((s) => s.id),
     [snakes]
   );
 
   // Auto-save active gameplay state to its slot once starter pair is confirmed
-  useEffect(() => {
+  const latestSaveSnapshotRef = useRef<(() => void) | null>(null);
+  latestSaveSnapshotRef.current = () => {
     if (phase === 'title' || needsStarterConfirm || activeSlotId === null || snakes.length < 2) {
       return;
     }
@@ -410,6 +423,10 @@ export default function App() {
       economy,
       gameConfig,
     });
+  };
+
+  useEffect(() => {
+    latestSaveSnapshotRef.current?.();
   }, [
     phase,
     needsStarterConfirm,

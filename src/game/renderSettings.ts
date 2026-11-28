@@ -1,5 +1,9 @@
+import { mirrorStorageWrite } from '../platform/bridge';
+
 export type RenderQualityPreset = 'low' | 'balanced' | 'high' | 'ultra';
 export type BackgroundRenderMode = 'pause' | 'eco' | 'normal';
+export type InternalRenderScale = 0.5 | 0.75 | 1;
+export type ForegroundFpsCap = 'auto' | 30 | 60 | 120;
 
 export const RENDER_QUALITY_ORDER: readonly RenderQualityPreset[] = [
   'low',
@@ -8,10 +12,17 @@ export const RENDER_QUALITY_ORDER: readonly RenderQualityPreset[] = [
   'ultra',
 ];
 
+export const INTERNAL_RENDER_SCALE_OPTIONS: readonly InternalRenderScale[] = [0.5, 0.75, 1];
+export const FOREGROUND_FPS_CAP_OPTIONS: readonly ForegroundFpsCap[] = ['auto', 30, 60, 120];
+
 export interface RenderSettings {
   quality: RenderQualityPreset;
-  /** Render cadence when the browser window is unfocused (hidden tabs always pause rendering) */
+  /** Render cadence when the window is unfocused (hidden tabs always pause rendering) */
   backgroundMode: BackgroundRenderMode;
+  /** Desktop-exposed internal canvas resolution multiplier (keeps DOM HUD text crisp at native res) */
+  renderScale?: InternalRenderScale;
+  /** Desktop-exposed foreground FPS cap (`auto` follows the Render Quality preset's foregroundFps) */
+  foregroundFpsCap?: ForegroundFpsCap;
 }
 
 export interface RenderQualityProfile {
@@ -77,6 +88,8 @@ export const RENDER_QUALITY_PROFILES: Record<RenderQualityPreset, RenderQualityP
 export const DEFAULT_RENDER_SETTINGS: RenderSettings = {
   quality: 'high',
   backgroundMode: 'eco',
+  renderScale: 1,
+  foregroundFpsCap: 'auto',
 };
 
 export const RENDER_SETTINGS_STORAGE_KEY = 'morpharium_render_settings_v1';
@@ -95,7 +108,18 @@ export function normalizeRenderSettings(raw?: Partial<RenderSettings> | null): R
     raw?.backgroundMode === 'normal'
       ? raw.backgroundMode
       : DEFAULT_RENDER_SETTINGS.backgroundMode;
-  return { quality, backgroundMode };
+  const renderScale: InternalRenderScale =
+    raw?.renderScale === 0.5 || raw?.renderScale === 0.75 || raw?.renderScale === 1
+      ? raw.renderScale
+      : 1;
+  const foregroundFpsCap: ForegroundFpsCap =
+    raw?.foregroundFpsCap === 'auto' ||
+    raw?.foregroundFpsCap === 30 ||
+    raw?.foregroundFpsCap === 60 ||
+    raw?.foregroundFpsCap === 120
+      ? raw.foregroundFpsCap
+      : 'auto';
+  return { quality, backgroundMode, renderScale, foregroundFpsCap };
 }
 
 export function loadRenderSettings(): RenderSettings {
@@ -114,10 +138,9 @@ export function loadRenderSettings(): RenderSettings {
 export function saveRenderSettings(settings: RenderSettings): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(
-      RENDER_SETTINGS_STORAGE_KEY,
-      JSON.stringify(normalizeRenderSettings(settings))
-    );
+    const serialized = JSON.stringify(normalizeRenderSettings(settings));
+    window.localStorage.setItem(RENDER_SETTINGS_STORAGE_KEY, serialized);
+    mirrorStorageWrite(RENDER_SETTINGS_STORAGE_KEY, serialized);
   } catch {
     // Ignore storage quota errors
   }
@@ -130,6 +153,7 @@ export function getRenderQualityProfile(quality: RenderQualityPreset): RenderQua
 /**
  * Computes effective target FPS given current foreground/background visibility state:
  * - Hidden browser tabs (`isTabHidden`) ALWAYS pause canvas rendering (0 FPS) to protect GPU/VRAM.
+ * - Focused windows use `settings.foregroundFpsCap` if set (`30`/`60`/`120`), otherwise the quality preset's `foregroundFps`.
  * - Unfocused visible windows obey `settings.backgroundMode` (`pause` = 0, `eco` = 5, `normal` = foreground).
  */
 export function getEffectiveTargetFps(
@@ -139,10 +163,28 @@ export function getEffectiveTargetFps(
 ): number {
   if (isTabHidden) return 0;
   const profile = getRenderQualityProfile(settings.quality);
-  if (isWindowFocused) return profile.foregroundFps;
+  const fgFps =
+    typeof settings.foregroundFpsCap === 'number'
+      ? settings.foregroundFpsCap
+      : profile.foregroundFps;
+  if (isWindowFocused) return fgFps;
   if (settings.backgroundMode === 'pause') return 0;
-  if (settings.backgroundMode === 'eco') return Math.min(5, profile.foregroundFps);
-  return profile.foregroundFps;
+  if (settings.backgroundMode === 'eco') return Math.min(5, fgFps);
+  return fgFps;
+}
+
+/** Computes effective internal backing-store DPR given display DPR, quality preset, and optional desktop renderScale. */
+export function computeEffectiveCanvasDpr(
+  devicePixelRatio: number,
+  settings: RenderSettings
+): number {
+  const profile = getRenderQualityProfile(settings.quality);
+  const scale =
+    settings.renderScale === 0.5 || settings.renderScale === 0.75 || settings.renderScale === 1
+      ? settings.renderScale
+      : 1;
+  const baseDpr = Math.min(Math.max(1, devicePixelRatio || 1), profile.maxDpr);
+  return Math.max(0.5, Number((baseDpr * scale).toFixed(3)));
 }
 
 /** Scales base skin texture resolution cleanly by quality preset while keeping even dimensions. */
