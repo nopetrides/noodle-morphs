@@ -9,6 +9,12 @@ contextBridge.exposeInMainWorld('noodleMorphsDesktop', {
   storageWrite: (key, value) => ipcRenderer.invoke('desktop:storage-write', key, value),
   storageDelete: (key) => ipcRenderer.invoke('desktop:storage-delete', key),
   openSteamOverlay: () => ipcRenderer.invoke('desktop:open-steam-overlay'),
+  steamUnlockAchievement: (achievementId) =>
+    ipcRenderer.invoke('desktop:steam-unlock-achievement', achievementId),
+  steamSetRichPresence: (payload) =>
+    ipcRenderer.invoke('desktop:steam-set-rich-presence', payload),
+  steamShowFloatingTextInput: (rect) =>
+    ipcRenderer.invoke('desktop:steam-show-text-input', rect),
   setTargetFps: (fps) => ipcRenderer.send('desktop:set-target-fps', fps),
   setOverlayKeepAlive: (active) => ipcRenderer.send('desktop:set-overlay-keepalive', active),
   onAppSuspend: (listener) => {

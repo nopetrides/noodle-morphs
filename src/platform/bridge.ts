@@ -8,6 +8,7 @@ import {
 const WEB_CAPABILITIES: PlatformCapabilities = {
   isDesktop: false,
   isPackagedRelease: false,
+  isSteamDeck: false,
   nativeStorage: false,
   windowManagement: false,
   internalRenderScale: false,
@@ -123,6 +124,83 @@ export function subscribePlatformSuspend(listener: () => void): () => void {
   const desktop = getDesktopBridge();
   if (!desktop || typeof desktop.onAppSuspend !== 'function') return () => {};
   return desktop.onAppSuspend(listener);
+}
+
+const sentAchievementIds = new Set<string>();
+let lastPresenceSig = '';
+let lastPresenceStatus = '';
+const presenceListeners = new Set<(status: string, unlockedCount: number) => void>();
+
+function emitSteamTelemetry(): void {
+  for (const fn of presenceListeners) {
+    try {
+      fn(lastPresenceStatus, sentAchievementIds.size);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+/** Synchronizes earned Steam achievements (deduplicated; zero-cost no-op on Web). */
+export function syncPlatformAchievements(earnedIds: readonly string[]): void {
+  const desktop = getDesktopBridge();
+  let changed = false;
+  for (const id of earnedIds) {
+    if (sentAchievementIds.has(id)) continue;
+    sentAchievementIds.add(id);
+    changed = true;
+    if (desktop && cachedCapabilities.steam && typeof desktop.steamUnlockAchievement === 'function') {
+      void desktop.steamUnlockAchievement(id);
+    }
+  }
+  if (changed) emitSteamTelemetry();
+}
+
+/** Updates Steam Rich Presence when the formatted status/tokens change (no-op IPC on Web). */
+export function syncPlatformRichPresence(payload: {
+  steamDisplay: string;
+  status: string;
+  tokens: Record<string, string>;
+}): void {
+  const sig = `${payload.steamDisplay}|${payload.status}`;
+  if (sig === lastPresenceSig) return;
+  lastPresenceSig = sig;
+  lastPresenceStatus = payload.status;
+  emitSteamTelemetry();
+
+  const desktop = getDesktopBridge();
+  if (!desktop || !cachedCapabilities.steam || typeof desktop.steamSetRichPresence !== 'function') {
+    return;
+  }
+  void desktop.steamSetRichPresence(payload);
+}
+
+/** Triggers Steam Deck floating on-screen keyboard when a text input is focused on Deck. */
+export function maybeShowSteamDeckKeyboard(el: HTMLElement | null): void {
+  if (!el || !cachedCapabilities.isSteamDeck) return;
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.steamShowFloatingTextInput !== 'function') return;
+  const r = el.getBoundingClientRect();
+  void desktop.steamShowFloatingTextInput({
+    x: r.left,
+    y: r.top,
+    width: r.width,
+    height: r.height,
+  });
+}
+
+/** Dev-preview diagnostics subscription for live Rich Presence & achievement count. */
+export function getSteamTelemetrySnapshot(): { status: string; unlockedCount: number } {
+  return { status: lastPresenceStatus, unlockedCount: sentAchievementIds.size };
+}
+
+export function subscribeSteamTelemetry(
+  listener: (status: string, unlockedCount: number) => void
+): () => void {
+  presenceListeners.add(listener);
+  return () => {
+    presenceListeners.delete(listener);
+  };
 }
 
 export type { DesktopWindowSettings, DesktopWindowUpdate, PlatformCapabilities };

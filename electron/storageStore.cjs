@@ -3,20 +3,32 @@ const path = require('path');
 
 /**
  * Strict allowlist mapping logical app storage keys to deterministic paths under Electron `userData`.
- * - `saves/*.json` is structured cleanly for Steam Auto-Cloud sync (Phase 3).
- * - `backups/*.bak.json`, `settings.json`, and `window.json` stay outside `saves/` so device-local
- *   display settings and backups never pollute Steam Cloud.
+ * - Save slots live under `saves/<userScope>/*.json` (where `userScope` is `{64BitSteamID}` when Steam
+ *   is active, or `local` offline) so Steam Auto-Cloud syncs per-account cleanly on shared PCs.
+ * - `backups/<userScope>/*.bak.json`, `settings.json`, and `window.json` stay outside `saves/` so
+ *   device-specific display settings and rotating backups never pollute Steam Cloud.
  */
-const ALLOWED_STORAGE_FILES = {
-  morpharium_save_slot_1: { relPath: path.join('saves', 'slot_1.json'), backupRelPath: path.join('backups', 'slot_1.bak.json') },
-  morpharium_save_slot_2: { relPath: path.join('saves', 'slot_2.json'), backupRelPath: path.join('backups', 'slot_2.bak.json') },
-  morpharium_save_slot_3: { relPath: path.join('saves', 'slot_3.json'), backupRelPath: path.join('backups', 'slot_3.bak.json') },
-  morpharium_active_slot: { relPath: path.join('saves', 'active_slot.json'), backupRelPath: null },
-  morpharium_render_settings_v1: { relPath: 'settings.json', backupRelPath: null },
-  morpharium_mod_packs_v1: { relPath: path.join('mods', 'local_packs.json'), backupRelPath: null },
+const SAVE_SLOT_KEY_MAP = {
+  morpharium_save_slot_1: { file: 'slot_1.json', backupFile: 'slot_1.bak.json' },
+  morpharium_save_slot_2: { file: 'slot_2.json', backupFile: 'slot_2.bak.json' },
+  morpharium_save_slot_3: { file: 'slot_3.json', backupFile: 'slot_3.bak.json' },
+  morpharium_active_slot: { file: 'active_slot.json', backupFile: null },
+};
+
+const GLOBAL_KEY_MAP = {
+  morpharium_render_settings_v1: path.join('settings.json'),
+  morpharium_mod_packs_v1: path.join('mods', 'local_packs.json'),
 };
 
 const WINDOW_SETTINGS_FILE = 'window.json';
+const STEAM_ID64_RE = /^\d{15,22}$/;
+
+function sanitizeUserScope(steamId64) {
+  if (typeof steamId64 === 'string' && STEAM_ID64_RE.test(steamId64.trim())) {
+    return steamId64.trim();
+  }
+  return 'local';
+}
 
 function ensureParentDir(filePath) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -37,24 +49,78 @@ function writeFileAtomic(targetPath, content, backupPath) {
   fs.renameSync(tmpPath, targetPath);
 }
 
-function createDesktopStorageStore(baseDir) {
-  const resolveAllowed = (key) => {
-    if (typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(ALLOWED_STORAGE_FILES, key)) {
-      return null;
+/**
+ * One-time non-destructive migration from Phase 2's flat `saves/slot_*.json` (or `saves/local/`)
+ * into `saves/<steamId64>/` if the user-scoped directory has no save slots yet.
+ */
+function migrateFlatSavesIfNeeded(baseDir, userScope) {
+  const scopedSavesDir = path.join(baseDir, 'saves', userScope);
+  const hasScopedSlot = Object.values(SAVE_SLOT_KEY_MAP).some((entry) =>
+    fs.existsSync(path.join(scopedSavesDir, entry.file))
+  );
+  if (hasScopedSlot) return;
+
+  const candidateDirs = [path.join(baseDir, 'saves')];
+  if (userScope !== 'local') {
+    candidateDirs.push(path.join(baseDir, 'saves', 'local'));
+  }
+
+  for (const srcDir of candidateDirs) {
+    const hasLegacySlot = Object.values(SAVE_SLOT_KEY_MAP).some((entry) =>
+      fs.existsSync(path.join(srcDir, entry.file))
+    );
+    if (!hasLegacySlot) continue;
+
+    fs.mkdirSync(scopedSavesDir, { recursive: true });
+    for (const entry of Object.values(SAVE_SLOT_KEY_MAP)) {
+      const srcPath = path.join(srcDir, entry.file);
+      const dstPath = path.join(scopedSavesDir, entry.file);
+      if (fs.existsSync(srcPath) && !fs.existsSync(dstPath)) {
+        try {
+          fs.copyFileSync(srcPath, dstPath);
+        } catch {
+          // Ignore individual copy errors
+        }
+      }
     }
-    const entry = ALLOWED_STORAGE_FILES[key];
-    return {
-      targetPath: path.join(baseDir, entry.relPath),
-      backupPath: entry.backupRelPath ? path.join(baseDir, entry.backupRelPath) : null,
-    };
+    break;
+  }
+}
+
+function createDesktopStorageStore(baseDir, steamId64 = null) {
+  const userScope = sanitizeUserScope(steamId64);
+  migrateFlatSavesIfNeeded(baseDir, userScope);
+
+  const resolveAllowed = (key) => {
+    if (typeof key !== 'string') return null;
+    if (Object.prototype.hasOwnProperty.call(SAVE_SLOT_KEY_MAP, key)) {
+      const entry = SAVE_SLOT_KEY_MAP[key];
+      return {
+        targetPath: path.join(baseDir, 'saves', userScope, entry.file),
+        backupPath: entry.backupFile
+          ? path.join(baseDir, 'backups', userScope, entry.backupFile)
+          : null,
+      };
+    }
+    if (Object.prototype.hasOwnProperty.call(GLOBAL_KEY_MAP, key)) {
+      return {
+        targetPath: path.join(baseDir, GLOBAL_KEY_MAP[key]),
+        backupPath: null,
+      };
+    }
+    return null;
   };
+
+  const allAllowedKeys = [...Object.keys(SAVE_SLOT_KEY_MAP), ...Object.keys(GLOBAL_KEY_MAP)];
 
   return {
     baseDir,
+    userScope,
+    savesDir: path.join(baseDir, 'saves', userScope),
 
     loadAllKeys() {
       const out = {};
-      for (const key of Object.keys(ALLOWED_STORAGE_FILES)) {
+      for (const key of allAllowedKeys) {
         const resolved = resolveAllowed(key);
         if (!resolved || !fs.existsSync(resolved.targetPath)) continue;
         try {
@@ -95,8 +161,14 @@ function createDesktopStorageStore(baseDir) {
         const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
         if (!parsed || typeof parsed !== 'object') return null;
         const mode = parsed.mode === 'borderless' ? 'borderless' : 'windowed';
-        const width = typeof parsed.width === 'number' && Number.isFinite(parsed.width) ? Math.round(parsed.width) : 1280;
-        const height = typeof parsed.height === 'number' && Number.isFinite(parsed.height) ? Math.round(parsed.height) : 800;
+        const width =
+          typeof parsed.width === 'number' && Number.isFinite(parsed.width)
+            ? Math.round(parsed.width)
+            : 1280;
+        const height =
+          typeof parsed.height === 'number' && Number.isFinite(parsed.height)
+            ? Math.round(parsed.height)
+            : 800;
         return { mode, width, height };
       } catch {
         return null;
@@ -118,6 +190,7 @@ function createDesktopStorageStore(baseDir) {
 }
 
 module.exports = {
-  ALLOWED_STORAGE_FILES,
+  SAVE_SLOT_KEY_MAP,
+  GLOBAL_KEY_MAP,
   createDesktopStorageStore,
 };

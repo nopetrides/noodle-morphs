@@ -32,6 +32,9 @@ let steamInitError = null;
 let overlayHookEnabled = false;
 let mainWindow = null;
 let storageStore = null;
+let lastRichPresenceKey = '';
+const unlockedAchievementsCache = new Set();
+const VALID_ACHIEVEMENT_RE = /^ACH_[A-Z0-9_]{2,40}$/;
 
 try {
   steamworks = require('steamworks.js');
@@ -79,6 +82,8 @@ function getSteamDiagnostics() {
       personaName: null,
       steamId64: null,
       isSteamDeck: false,
+      cloudEnabledForAccount: false,
+      cloudEnabledForApp: false,
       subscribedWorkshopCount: 0,
       error: steamInitError || 'Steam client not running.',
     };
@@ -87,6 +92,8 @@ function getSteamDiagnostics() {
   let personaName = null;
   let steamId64 = null;
   let isSteamDeck = false;
+  let cloudEnabledForAccount = false;
+  let cloudEnabledForApp = false;
   let subscribedWorkshopCount = 0;
   let activeAppId = RESOLVED_STEAM_APP_ID || PRODUCTION_STEAM_APP_ID;
 
@@ -107,6 +114,12 @@ function getSteamDiagnostics() {
     // Ignore
   }
   try {
+    cloudEnabledForAccount = Boolean(steamClient.cloud.isEnabledForAccount());
+    cloudEnabledForApp = Boolean(steamClient.cloud.isEnabledForApp());
+  } catch {
+    // Ignore
+  }
+  try {
     subscribedWorkshopCount = steamClient.workshop.getSubscribedItems().length;
   } catch {
     // Ignore
@@ -119,6 +132,8 @@ function getSteamDiagnostics() {
     personaName,
     steamId64,
     isSteamDeck,
+    cloudEnabledForAccount,
+    cloudEnabledForApp,
     subscribedWorkshopCount,
     error: null,
   };
@@ -126,9 +141,18 @@ function getSteamDiagnostics() {
 
 function getPlatformCapabilities() {
   const hasSteam = Boolean(steamClient);
+  let isSteamDeck = false;
+  if (hasSteam) {
+    try {
+      isSteamDeck = Boolean(steamClient.utils.isSteamRunningOnSteamDeck());
+    } catch {
+      // Ignore
+    }
+  }
   return {
     isDesktop: true,
     isPackagedRelease: app.isPackaged,
+    isSteamDeck,
     nativeStorage: true,
     windowManagement: true,
     internalRenderScale: true,
@@ -403,13 +427,95 @@ ipcMain.handle('desktop:open-steam-overlay', () => {
   }
 });
 
+ipcMain.handle('desktop:steam-unlock-achievement', (_event, achievementId) => {
+  if (typeof achievementId !== 'string' || !VALID_ACHIEVEMENT_RE.test(achievementId)) {
+    return { ok: false, unlocked: false };
+  }
+  if (!steamClient) {
+    return { ok: false, unlocked: false };
+  }
+  if (unlockedAchievementsCache.has(achievementId)) {
+    return { ok: true, unlocked: true };
+  }
+  try {
+    const already = steamClient.achievement.isActivated(achievementId);
+    if (already) {
+      unlockedAchievementsCache.add(achievementId);
+      return { ok: true, unlocked: true };
+    }
+    const ok = Boolean(steamClient.achievement.activate(achievementId));
+    if (ok) unlockedAchievementsCache.add(achievementId);
+    return { ok, unlocked: ok };
+  } catch {
+    return { ok: false, unlocked: false };
+  }
+});
+
+ipcMain.handle('desktop:steam-set-rich-presence', (_event, payload) => {
+  if (!steamClient || !payload || typeof payload !== 'object') {
+    return { ok: false };
+  }
+  const steamDisplay = typeof payload.steamDisplay === 'string' ? payload.steamDisplay.slice(0, 64) : '';
+  const status = typeof payload.status === 'string' ? payload.status.slice(0, 200) : '';
+  const tokens =
+    payload.tokens && typeof payload.tokens === 'object' ? payload.tokens : {};
+  const sig = JSON.stringify({ steamDisplay, status, tokens });
+  if (sig === lastRichPresenceKey) {
+    return { ok: true };
+  }
+  lastRichPresenceKey = sig;
+
+  try {
+    for (const [k, v] of Object.entries(tokens)) {
+      if (typeof k === 'string' && /^[a-zA-Z0-9_]{1,32}$/.test(k) && typeof v === 'string') {
+        steamClient.localplayer.setRichPresence(k, v.slice(0, 128));
+      }
+    }
+    if (status) {
+      steamClient.localplayer.setRichPresence('status', status);
+    }
+    if (steamDisplay) {
+      steamClient.localplayer.setRichPresence('steam_display', steamDisplay);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('desktop:steam-show-text-input', async (_event, opts) => {
+  if (!steamClient) return { ok: false };
+  try {
+    const rect = opts && typeof opts === 'object' ? opts : {};
+    const shown = await steamClient.utils.showFloatingGamepadTextInput(
+      0, // SingleLine
+      Math.max(0, Math.round(Number(rect.x) || 0)),
+      Math.max(0, Math.round(Number(rect.y) || 0)),
+      Math.max(100, Math.round(Number(rect.width) || 300)),
+      Math.max(32, Math.round(Number(rect.height) || 40))
+    );
+    return { ok: Boolean(shown) };
+  } catch {
+    return { ok: false };
+  }
+});
+
 ipcMain.handle('desktop:quit', () => {
   app.quit();
 });
 
 app.whenReady().then(() => {
-  storageStore = createDesktopStorageStore(app.getPath('userData'));
+  // Initialize Steam BEFORE storageStore so per-Steam-user save folder (`saves/<steamId64>/`) resolves cleanly!
   initSteam();
+  let activeSteamId64 = null;
+  if (steamClient) {
+    try {
+      activeSteamId64 = steamClient.localplayer.getSteamId().steamId64.toString();
+    } catch {
+      activeSteamId64 = null;
+    }
+  }
+  storageStore = createDesktopStorageStore(app.getPath('userData'), activeSteamId64);
   createWindow();
 
   powerMonitor.on('suspend', () => {

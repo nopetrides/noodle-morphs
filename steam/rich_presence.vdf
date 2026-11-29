@@ -1,0 +1,13 @@
+"lang"
+{
+	"english"
+	{
+		"tokens"
+		{
+			"#Status_Title"			"On Title Screen"
+			"#Status_GeneStudio"	"Designing in Gene Studio"
+			"#Status_Morphing"		"Morphing %sire% × %dam%"
+			"#Status_Paused"		"Tending %snakes% noodles · %morphs% morphs"
+		}
+	}
+}

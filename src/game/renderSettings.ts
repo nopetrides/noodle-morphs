@@ -198,3 +198,38 @@ export function getScaledSkinDimensions(
   const height = Math.max(24, Math.round((baseHeight * s) / 8) * 8);
   return { width, height };
 }
+
+export const TERRARIUM_REFERENCE_WIDTH = 1280;
+export const TERRARIUM_REFERENCE_HEIGHT = 720;
+
+export interface TerrariumViewport {
+  cssWidth: number;
+  cssHeight: number;
+  /** Uniform virtual-world-to-CSS scale factor anchored at 1.0 for 1280×720 */
+  worldScale: number;
+  /** Virtual world width in 1280×720 reference units */
+  worldWidth: number;
+  /** Virtual world height in 1280×720 reference units */
+  worldHeight: number;
+}
+
+/**
+ * Computes an area-preserving uniform world scale anchored at 1280×720 (`worldScale = 1.0`).
+ * - At 1280×720, 1920×1080, 2560×1440, 3840×2160 (16:9): virtual world stays 1280×720 so snakes,
+ *   props, movement speed, and margins keep the exact same relative proportions as 1280×720.
+ * - On ultrawide and mobile portrait displays: preserves the exact same snake-to-terrarium area
+ *   proportion as 1280×720 without shrinking snakes on large monitors or oversizing them on phones.
+ */
+export function computeTerrariumViewport(cssWidth: number, cssHeight: number): TerrariumViewport {
+  const safeW = Math.max(1, Number.isFinite(cssWidth) ? cssWidth : TERRARIUM_REFERENCE_WIDTH);
+  const safeH = Math.max(1, Number.isFinite(cssHeight) ? cssHeight : TERRARIUM_REFERENCE_HEIGHT);
+  const refArea = TERRARIUM_REFERENCE_WIDTH * TERRARIUM_REFERENCE_HEIGHT;
+  const worldScale = Math.max(0.45, Math.min(4.0, Math.sqrt((safeW * safeH) / refArea)));
+  return {
+    cssWidth: safeW,
+    cssHeight: safeH,
+    worldScale,
+    worldWidth: safeW / worldScale,
+    worldHeight: safeH / worldScale,
+  };
+}

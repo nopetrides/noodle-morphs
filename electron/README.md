@@ -19,6 +19,7 @@ Noodle Morphs uses a **two-layer Canvas2D vivarium** beneath a **React DOM HUD**
 2. **Real-Time Vivarium Canvas (`src/components/TerrariumCanvas.tsx`, `src/game/snakeRenderer.ts`)**
    - `staticCanvas`: Cached vivarium floor backdrop, moss/rock/water props, and heat lamp vignette (rebuilt only on resize, lamp toggle, quality/scale change, or GPU context restore).
    - `liveCanvas`: Dynamic snakes, shadows, particles, and ripples.
+   - **Resolution-Independent Virtual Viewport (`computeTerrariumViewport` in `src/game/renderSettings.ts`):** Simulation, snake spines (`segLen = 12.16`, `baseRad = 16.0`), props, speeds, and particles run in an area-preserving virtual world anchored at **`1280×720` (`worldScale = 1.0`)**, rendered via `setTransform(dpr * worldScale, ...)`. All 16:9 desktop resolutions (`1280×720` → `4K`) preserve identical `1280×720` proportions, and ultrawide / mobile portrait screens keep the exact same snake-to-terrarium area ratio without shrinking snakes on big monitors or oversizing/squishing them on phones.
    - **Hot path:** `renderUVWarpedSkinRibbon()` draws ~46 clipped affine triangles (`ctx.save() → ctx.clip() → ctx.transform() → ctx.drawImage() → ctx.restore()`) per snake (~552 triangles/frame at the 12-snake display cap).
    - **GPU Context-Loss Recovery:** Both canvases listen for `contextlost` / `contextrestored`, proactively check `isContextLost()`, call `globalSkinCache.rehydrateAllCanvases()`, and rebuild `staticCanvas` so snakes never stall as flat solid silhouettes.
 
@@ -51,32 +52,39 @@ All animated layers route through **one single synchronized clock** (`src/game/f
   - Filesystem I/O, window management, and `steamworks.js` stay strictly in the Electron main process behind a narrow typed IPC bridge (`window.noodleMorphsDesktop`, wrapped by `src/platform/bridge.ts`).
 - **Launcher (`electron/launch.cjs`)**:
   - Strips inherited `ELECTRON_RUN_AS_NODE` from IDE terminals so VS Code / terminal launches always boot the Electron GUI cleanly.
-- **Steamworks & Overlay (`electron/steamConfig.cjs`, `electron/main.cjs`)**:
+- **Steamworks, Achievements, Rich Presence & Steam Deck (`electron/steamConfig.cjs`, `electron/main.cjs`, `src/game/achievements.ts`, `steam/`)**:
   - Production Steam AppID **`1529670`** lives centrally in `electron/steamConfig.cjs` (overrideable via `STEAM_APP_ID` env var or a local gitignored `steam_appid.txt`).
   - Calls `steamworks.electronEnableSteamOverlay(true)` to enable `--in-process-gpu` + `--disable-direct-composition` **without** `steamworks.js`'s unconditional 60 Hz background invalidator.
   - Uses a focused-only keep-alive invalidator (`setOverlayKeepAlive`) that runs at ~20 Hz **only** when the window is focused AND `TerrariumCanvas` is paused/occluded, staying at `0 Hz` during active play (where `frameClock` already presents) and `0 Hz` whenever unfocused/minimized.
+  - **Achievements (`src/game/achievements.ts`):** 12 deterministic achievements (`ACH_*`), deduplicated in both renderer (`src/platform/bridge.ts`) and main process (`desktop:steam-unlock-achievement`).
+  - **Smart Rich Presence (`src/game/achievements.ts`, `steam/rich_presence.vdf`):** Live status `"Morphing <parent1> × <parent2>"` (auto-condensing complex multi-gene combos like `"Super Pastel +3"` so total stays `<= 52` chars), plus `#Status_Title`, `#Status_GeneStudio`, and `#Status_Paused`.
+  - **Steam Deck Support:** Detects Deck via `steam.utils.isSteamRunningOnSteamDeck()`, flushes active saves on OS `powerMonitor` suspend, and automatically opens the floating on-screen keyboard (`showFloatingGamepadTextInput`) whenever a text field receives focus on Deck.
+  - See `steam/README.md` for Steamworks Partner Auto-Cloud, Achievements, and Rich Presence VDF setup.
 
 ---
 
-## 4. File-Backed Desktop Storage (`%APPDATA%/Noodle Morphs`)
+## 4. File-Backed Per-Steam-User Desktop Storage (`%APPDATA%/Noodle Morphs`)
 
-On desktop (`capabilities.nativeStorage === true`), `src/main.tsx` hydrates disk storage via async IPC before React mounts, and subsequent saves write asynchronously via atomic **`.tmp → rename`**:
+On desktop (`capabilities.nativeStorage === true`), Steam initializes first so `storageStore.cjs` scopes save slots to the active 64-bit Steam ID (`saves/<64BitSteamID>/`, falling back to `saves/local/` when offline). `src/main.tsx` hydrates disk storage via async IPC before React mounts, and subsequent saves write asynchronously via atomic **`.tmp → rename`**:
 
 ```text
-<userData>/                     (%APPDATA%/Noodle Morphs on Windows)
+<userData>/                             (%APPDATA%/Noodle Morphs on Windows)
 ├── saves/
-│   ├── slot_1.json             ← Compact v2 save (Steam Auto-Cloud target)
-│   ├── slot_2.json
-│   ├── slot_3.json
-│   └── active_slot.json
-├── backups/                    ← Excluded from Steam Cloud
-│   └── slot_1.bak.json         ← Rotated previous snapshot before overwrite
-├── settings.json               ← Device-local display/render settings (excluded from Cloud)
+│   └── <64BitSteamID>/                 ← Steam Auto-Cloud target ({64BitSteamID})
+│       ├── slot_1.json                 ← Compact v2 save
+│       ├── slot_2.json
+│       ├── slot_3.json
+│       └── active_slot.json
+├── backups/                            ← Excluded from Steam Cloud
+│   └── <64BitSteamID>/
+│       └── slot_1.bak.json             ← Rotated previous snapshot before overwrite
+├── settings.json                       ← Device-local display/render settings (excluded from Cloud)
+├── window.json                         ← Device-local window mode/size (excluded from Cloud)
 └── mods/
-    └── local_packs.json        ← Player-authored/imported Gene Packs
+    └── local_packs.json                ← Player-authored/imported Gene Packs
 ```
 
-- First run on Electron automatically migrates any pre-existing Electron `localStorage` saves/packs/settings to disk.
+- First run on Electron automatically migrates any pre-existing Electron `localStorage` or Phase 2 flat `saves/*.json` / `saves/local/*.json` saves into `saves/<64BitSteamID>/` without deleting originals.
 - Browser builds continue using `localStorage` untouched.
 
 ---

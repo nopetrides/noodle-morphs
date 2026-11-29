@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Activity, ChevronDown, ChevronUp, Monitor, Sparkles } from 'lucide-react';
-import { getPlatformCapabilities } from '../platform/bridge';
+import { STEAM_ACHIEVEMENTS } from '../game/achievements';
+import {
+  getPlatformCapabilities,
+  getSteamTelemetrySnapshot,
+  subscribeSteamTelemetry,
+} from '../platform/bridge';
 import {
   consumeTerrariumFrameCount,
   type DesktopDiagnostics,
@@ -19,6 +24,15 @@ export function DesktopSmokeHud() {
   const [expanded, setExpanded] = useState(true);
   const [fps, setFps] = useState<number>(0);
   const [overlayMsg, setOverlayMsg] = useState<string | null>(null);
+  const [telemetry, setTelemetry] = useState(() => getSteamTelemetrySnapshot());
+
+  useEffect(() => {
+    if (!enabled) return;
+    setTelemetry(getSteamTelemetrySnapshot());
+    return subscribeSteamTelemetry((status, unlockedCount) => {
+      setTelemetry({ status, unlockedCount });
+    });
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled || !bridge) return;
@@ -124,8 +138,9 @@ export function DesktopSmokeHud() {
                   User: <strong className="text-[#F5EFE4]">{diag?.steam.personaName ?? 'Connected'}</strong>
                 </div>
                 <div>
-                  Overlay hook: {diag?.steam.overlayHookEnabled ? 'Enabled' : 'Disabled'} · Workshop:{' '}
-                  {diag?.steam.subscribedWorkshopCount ?? 0} item(s)
+                  Overlay: {diag?.steam.overlayHookEnabled ? 'On' : 'Off'} · Cloud:{' '}
+                  {diag?.steam.cloudEnabledForAccount && diag?.steam.cloudEnabledForApp ? 'On' : 'Off'} ·
+                  Workshop: {diag?.steam.subscribedWorkshopCount ?? 0}
                 </div>
               </div>
             ) : (
@@ -133,6 +148,17 @@ export function DesktopSmokeHud() {
                 {diag?.steam.error ?? 'Steamworks offline. Configure STEAM_APP_ID or local steam_appid.txt.'}
               </p>
             )}
+            <div className="pt-1 mt-1 border-t border-[#D8BC87]/10 text-[10px] text-[#C8BAA5] space-y-0.5">
+              <div className="truncate" title={telemetry.status || '—'}>
+                Presence: <span className="text-[#EFE5D6]">{telemetry.status || '—'}</span>
+              </div>
+              <div>
+                Achievements:{' '}
+                <span className="font-mono-code text-[#8CE8B2]">
+                  {telemetry.unlockedCount}/{STEAM_ACHIEVEMENTS.length}
+                </span>
+              </div>
+            </div>
           </div>
 
           <button

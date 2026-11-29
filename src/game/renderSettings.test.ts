@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   computeEffectiveCanvasDpr,
+  computeTerrariumViewport,
   DEFAULT_RENDER_SETTINGS,
   RENDER_QUALITY_ORDER,
   RENDER_QUALITY_PROFILES,
@@ -233,10 +234,43 @@ test('desktop renderScale and foregroundFpsCap normalize and compute effective D
   assert.equal(getEffectiveTargetFps(cap120, true, true), 0);
 });
 
-test('electron storageStore writes atomically, rotates backups outside saves/, and enforces key allowlist', () => {
+test('computeTerrariumViewport anchors virtual world scale at 1280x720 across desktop, ultrawide, and mobile', () => {
+  // Exact 1280x720 reference -> 1.0x
+  const ref = computeTerrariumViewport(1280, 720);
+  assert.equal(ref.worldScale, 1);
+  assert.equal(ref.worldWidth, 1280);
+  assert.equal(ref.worldHeight, 720);
+
+  // All 16:9 desktop resolutions keep identical 1280x720 virtual world proportions
+  for (const [w, h, expectedScale] of [
+    [1920, 1080, 1.5],
+    [2560, 1440, 2.0],
+    [3840, 2160, 3.0],
+  ]) {
+    const vp = computeTerrariumViewport(w, h);
+    assert.ok(Math.abs(vp.worldScale - expectedScale) < 1e-6);
+    assert.ok(Math.abs(vp.worldWidth - 1280) < 1e-4);
+    assert.ok(Math.abs(vp.worldHeight - 720) < 1e-4);
+  }
+
+  // Ultrawide & mobile portrait preserve exact 1280x720 virtual area (worldW * worldH === 1280 * 720)
+  const ultrawide = computeTerrariumViewport(3440, 1440);
+  assert.ok(ultrawide.worldScale > 2.2 && ultrawide.worldScale < 2.4);
+  assert.ok(Math.abs(ultrawide.worldWidth * ultrawide.worldHeight - 1280 * 720) < 1);
+
+  const phone = computeTerrariumViewport(412, 915);
+  assert.ok(phone.worldScale > 0.6 && phone.worldScale < 0.68);
+  assert.ok(Math.abs(phone.worldWidth * phone.worldHeight - 1280 * 720) < 1);
+});
+
+test('electron storageStore writes atomically, isolates per-Steam-user saves, migrates flat saves, and enforces key allowlist', () => {
   const require = createRequire(import.meta.url);
   const { createDesktopStorageStore } = require('../../electron/storageStore.cjs') as {
-    createDesktopStorageStore: (dir: string) => {
+    createDesktopStorageStore: (
+      dir: string,
+      steamId64?: string | null
+    ) => {
+      userScope: string;
       loadAllKeys: () => Record<string, string>;
       writeKey: (key: string, value: string) => boolean;
       deleteKey: (key: string) => boolean;
@@ -248,12 +282,13 @@ test('electron storageStore writes atomically, rotates backups outside saves/, a
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noodle-morphs-store-'));
   try {
     const store = createDesktopStorageStore(tmpDir);
+    assert.equal(store.userScope, 'local');
 
     // Reject arbitrary / path-traversal keys strictly
     assert.equal(store.writeKey('../evil.txt', 'bad'), false);
     assert.equal(store.writeKey('arbitrary_key', 'bad'), false);
 
-    // First write creates saves/slot_1.json; second write rotates previous save to backups/slot_1.bak.json
+    // First write creates saves/local/slot_1.json; second write rotates previous save to backups/local/slot_1.bak.json
     assert.equal(store.writeKey('morpharium_save_slot_1', '{"v":2,"gen":1}'), true);
     assert.equal(store.writeKey('morpharium_save_slot_1', '{"v":2,"gen":2}'), true);
     assert.equal(store.writeKey('morpharium_render_settings_v1', '{"quality":"ultra"}'), true);
@@ -262,13 +297,28 @@ test('electron storageStore writes atomically, rotates backups outside saves/, a
     assert.equal(loaded.morpharium_save_slot_1, '{"v":2,"gen":2}');
     assert.equal(loaded.morpharium_render_settings_v1, '{"quality":"ultra"}');
 
-    const backupPath = path.join(tmpDir, 'backups', 'slot_1.bak.json');
+    const backupPath = path.join(tmpDir, 'backups', 'local', 'slot_1.bak.json');
     assert.equal(fs.existsSync(backupPath), true);
     assert.equal(fs.readFileSync(backupPath, 'utf8'), '{"v":2,"gen":1}');
 
     // Window settings persist outside saves/
     assert.equal(store.saveWindowSettings({ mode: 'borderless', width: 1920, height: 1080 }), true);
     assert.deepEqual(store.loadWindowSettings(), { mode: 'borderless', width: 1920, height: 1080 });
+
+    // Per-Steam-user save isolation migrates offline local/ saves once on first Steam login
+    const steamUserA = createDesktopStorageStore(tmpDir, '76561198000000001');
+    assert.equal(steamUserA.userScope, '76561198000000001');
+    assert.equal(steamUserA.loadAllKeys().morpharium_save_slot_1, '{"v":2,"gen":2}');
+    assert.equal(steamUserA.writeKey('morpharium_save_slot_1', '{"v":2,"user":"A"}'), true);
+
+    // Another Steam account on the same PC gets its own isolated saves/<steamId64>/ folder
+    const steamUserB = createDesktopStorageStore(tmpDir, '76561198000000002');
+    assert.equal(steamUserB.writeKey('morpharium_save_slot_1', '{"v":2,"user":"B"}'), true);
+    assert.equal(steamUserA.loadAllKeys().morpharium_save_slot_1, '{"v":2,"user":"A"}');
+    assert.equal(steamUserB.loadAllKeys().morpharium_save_slot_1, '{"v":2,"user":"B"}');
+
+    // Invalid steamId64 values safely fall back to 'local'
+    assert.equal(createDesktopStorageStore(tmpDir, '../hack').userScope, 'local');
 
     // Delete removes slot cleanly
     assert.equal(store.deleteKey('morpharium_save_slot_1'), true);

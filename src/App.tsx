@@ -16,6 +16,7 @@ import { TerrariumCanvas } from './components/TerrariumCanvas';
 import { TerrariumDock } from './components/TerrariumDock';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TopIncubatorHud } from './components/TopIncubatorHud';
+import { buildSteamRichPresence, evaluateEarnedAchievements } from './game/achievements';
 import { audioEngine } from './game/audio';
 import {
   ContentFlag,
@@ -80,7 +81,13 @@ import {
   saveRenderSettings,
   type RenderSettings,
 } from './game/renderSettings';
-import { subscribePlatformSuspend } from './platform/bridge';
+import {
+  getPlatformCapabilities,
+  maybeShowSteamDeckKeyboard,
+  subscribePlatformSuspend,
+  syncPlatformAchievements,
+  syncPlatformRichPresence,
+} from './platform/bridge';
 import { getDesktopBridge } from './platform/desktopBridge';
 import { globalSkinCache } from './game/skinCache';
 import {
@@ -461,6 +468,53 @@ export default function App() {
   );
 
   const pairCanBreedNow = Boolean(sire && dam && canSnakeBreed(sire) && canSnakeBreed(dam));
+
+  const discoveredCount = useMemo(() => Object.keys(discoveries).length, [discoveries]);
+
+  // Sync Steam Rich Presence ("Morphing <parent1> × <parent2>", Gene Studio, Paused, Title)
+  useEffect(() => {
+    syncPlatformRichPresence(
+      buildSteamRichPresence({
+        phase,
+        modPacksModalOpen,
+        sire,
+        dam,
+        snakeCount: snakes.length,
+        discoveredCount,
+      })
+    );
+  }, [phase, modPacksModalOpen, sire, dam, snakes.length, discoveredCount]);
+
+  // Sync Steamworks Achievements (deduplicated in platform bridge; no-op IPC on Web)
+  useEffect(() => {
+    const earned = evaluateEarnedAchievements({
+      snakes,
+      discoveries,
+      clutchesHatched,
+      totalSnakesSold: economy.totalSnakesSold,
+      installedPackCount,
+    });
+    if (earned.length > 0) {
+      syncPlatformAchievements(earned);
+    }
+  }, [snakes, discoveries, clutchesHatched, economy.totalSnakesSold, installedPackCount]);
+
+  // Trigger Steam Deck floating on-screen keyboard whenever a text field receives focus on Deck
+  useEffect(() => {
+    if (!getPlatformCapabilities().isSteamDeck) return;
+    const handleFocusIn = (ev: FocusEvent) => {
+      const target = ev.target;
+      if (
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLInputElement &&
+          ['text', 'search', 'url', 'email', 'number', 'password'].includes(target.type || 'text'))
+      ) {
+        maybeShowSteamDeckKeyboard(target);
+      }
+    };
+    document.addEventListener('focusin', handleFocusIn);
+    return () => document.removeEventListener('focusin', handleFocusIn);
+  }, []);
 
   // Unified 1Hz idle simulation tick
   useEffect(() => {
@@ -1433,8 +1487,6 @@ export default function App() {
     refreshSaveSlots();
     setPhase('playing');
   }, [activeSlotId, gameConfig, refreshSaveSlots]);
-
-  const discoveredCount = Object.keys(discoveries).length;
 
   // Permanently unlock Sell buttons once the first extra (triplicate, 3+) of any morph is born/revealed
   useEffect(() => {

@@ -3,6 +3,7 @@ import { getFrameRateSnapshot, subscribeFrameRate, subscribeFrameTick } from '..
 import { terminateIdleSkinWorkers } from '../game/renderScheduler';
 import {
   computeEffectiveCanvasDpr,
+  computeTerrariumViewport,
   DEFAULT_RENDER_SETTINGS,
   getRenderQualityProfile,
   type RenderSettings,
@@ -54,6 +55,9 @@ interface TerrariumCanvasProps {
 }
 
 const PARTICLE_POOL_SIZE = 120;
+// Reference 1280×720 snake body proportions (scaled uniformly to every screen via worldScale)
+const SNAKE_REF_SEG_LEN = 12.16;
+const SNAKE_REF_BASE_RAD = 16.0;
 
 export function TerrariumCanvas({
   snakes,
@@ -122,28 +126,84 @@ export function TerrariumCanvas({
     const ctx = liveCanvas.getContext('2d');
     if (!sctx || !ctx) return;
 
-    let width = liveCanvas.clientWidth || window.innerWidth;
-    let height = liveCanvas.clientHeight || window.innerHeight;
+    let viewport = computeTerrariumViewport(
+      liveCanvas.clientWidth || window.innerWidth,
+      liveCanvas.clientHeight || window.innerHeight
+    );
+    let width = viewport.worldWidth;
+    let height = viewport.worldHeight;
+    let worldScale = viewport.worldScale;
     let dpr = computeEffectiveCanvasDpr(window.devicePixelRatio || 1, renderSettingsRef.current);
     let staticDirty = true;
     let lastStaticLamp = heatLampRef.current;
 
+    const simMap = new Map<string, SimSnake>();
+
+    const getPlayableBounds = () => {
+      const minX = Math.max(36, Math.min(44, width * 0.06));
+      const topHudCss = viewport.cssWidth < 640 ? 124 : 74;
+      const bottomDockCss = viewport.cssWidth < 640 ? 80 : 74;
+      const minY = Math.max(74, topHudCss / worldScale);
+      const bottomPad = Math.max(74, bottomDockCss / worldScale);
+      return {
+        minX,
+        maxX: Math.max(minX + 80, width - minX),
+        minY,
+        maxY: Math.max(minY + 80, height - bottomPad),
+      };
+    };
+
     const resize = () => {
-      width = liveCanvas.clientWidth || window.innerWidth;
-      height = liveCanvas.clientHeight || window.innerHeight;
+      const cssW = liveCanvas.clientWidth || window.innerWidth;
+      const cssH = liveCanvas.clientHeight || window.innerHeight;
+      const nextViewport = computeTerrariumViewport(cssW, cssH);
       const nextDpr = computeEffectiveCanvasDpr(
         window.devicePixelRatio || 1,
         renderSettingsRef.current
       );
-      const pw = Math.round(width * nextDpr);
-      const ph = Math.round(height * nextDpr);
-      if (dpr !== nextDpr || staticCanvas.width !== pw || staticCanvas.height !== ph) {
+      const pw = Math.round(nextViewport.cssWidth * nextDpr);
+      const ph = Math.round(nextViewport.cssHeight * nextDpr);
+      const worldChanged =
+        Math.abs(nextViewport.worldWidth - width) > 0.5 ||
+        Math.abs(nextViewport.worldHeight - height) > 0.5 ||
+        Math.abs(nextViewport.worldScale - worldScale) > 0.0005;
+
+      viewport = nextViewport;
+      width = nextViewport.worldWidth;
+      height = nextViewport.worldHeight;
+      worldScale = nextViewport.worldScale;
+
+      if (worldChanged || dpr !== nextDpr || staticCanvas.width !== pw || staticCanvas.height !== ph) {
         dpr = nextDpr;
         staticCanvas.width = pw;
         staticCanvas.height = ph;
         liveCanvas.width = pw;
         liveCanvas.height = ph;
         staticDirty = true;
+      }
+
+      if (worldChanged && simMap.size > 0) {
+        const bounds = getPlayableBounds();
+        for (const sim of simMap.values()) {
+          const head = sim.spine.points[1] ?? sim.spine.points[0];
+          if (!head) continue;
+          const clampedX = Math.max(bounds.minX + 20, Math.min(bounds.maxX - 20, head.x));
+          const clampedY = Math.max(bounds.minY + 20, Math.min(bounds.maxY - 20, head.y));
+          const shiftX = clampedX - head.x;
+          const shiftY = clampedY - head.y;
+          if (Math.abs(shiftX) > 0.5 || Math.abs(shiftY) > 0.5) {
+            for (const p of sim.spine.points) {
+              p.x += shiftX;
+              p.y += shiftY;
+            }
+            for (const tp of sim.spine.trail) {
+              tp.x += shiftX;
+              tp.y += shiftY;
+            }
+          }
+          sim.targetX = Math.max(bounds.minX, Math.min(bounds.maxX, sim.targetX));
+          sim.targetY = Math.max(bounds.minY, Math.min(bounds.maxY, sim.targetY));
+        }
       }
     };
     resize();
@@ -217,24 +277,28 @@ export function TerrariumCanvas({
       );
     }
 
-    const getPropsLayout = () => ({
-      baskingSlate: {
-        x: width * 0.25,
-        y: height * 0.34,
-        rx: Math.min(110, width * 0.095),
-        ry: Math.min(72, height * 0.088),
-      },
-      waterBowl: {
-        x: width * 0.78,
-        y: height * 0.68,
-        rx: Math.min(82, width * 0.072),
-        ry: Math.min(62, height * 0.076),
-      },
-      shadeHide: {
-        x: width * 0.22,
-        y: height * 0.73,
-      },
-    });
+    const getPropsLayout = () => {
+      // Uniform prop scale preserves natural 1280×720 rock/dish aspect ratios even on narrow mobile portrait
+      const propScale = Math.max(0.72, Math.min(1, width / 760));
+      return {
+        baskingSlate: {
+          x: width * 0.25,
+          y: height * 0.34,
+          rx: 110 * propScale,
+          ry: 63.36 * propScale,
+        },
+        waterBowl: {
+          x: width * 0.78,
+          y: height * 0.68,
+          rx: 82 * propScale,
+          ry: 54.72 * propScale,
+        },
+        shadeHide: {
+          x: width * 0.22,
+          y: height * 0.73,
+        },
+      };
+    };
 
     mistBurstFnRef.current = () => {
       for (let i = 0; i < 24; i++) {
@@ -253,12 +317,12 @@ export function TerrariumCanvas({
       spawnParticle('ripple', bowl.x, bowl.y, 0, 0, 1.3, bowl.rx * 0.3, '#A6E1DB');
     };
 
-    const simMap = new Map<string, SimSnake>();
-
     const pickTargetForSnake = (snake: SnakeEntity, sim: SimSnake) => {
       const props = getPropsLayout();
-      const padX = Math.max(90, width * 0.11);
-      const padY = Math.max(95, height * 0.14);
+      const bounds = getPlayableBounds();
+      const padX = Math.max(bounds.minX + 36, width * 0.11);
+      const padYTop = Math.max(bounds.minY + 24, height * 0.14);
+      const padYBottom = Math.max(height - bounds.maxY + 24, height * 0.14);
       const behavior = snake.phenotype.behavior;
 
       if (behavior === 'basking_lounger' && heatLampRef.current && Math.random() < 0.62) {
@@ -278,7 +342,7 @@ export function TerrariumCanvas({
       }
 
       sim.targetX = padX + Math.random() * Math.max(80, width - padX * 2);
-      sim.targetY = padY + Math.random() * Math.max(80, height - padY * 2);
+      sim.targetY = padYTop + Math.random() * Math.max(80, height - padYTop - padYBottom);
       sim.retargetTimer = 5 + Math.random() * 6;
       sim.isResting = Math.random() < 0.22;
     };
@@ -298,12 +362,10 @@ export function TerrariumCanvas({
           const angle = (idx / Math.max(1, displayed.length)) * Math.PI * 2 + 0.4;
           const spawnX = width * 0.5 + Math.cos(angle) * Math.min(220, width * 0.22);
           const spawnY = height * 0.5 + Math.sin(angle) * Math.min(130, height * 0.18);
-          const segLen = Math.max(10.5, Math.min(13.5, width * 0.0095));
-          const baseRad = Math.max(13, Math.min(17.5, width * 0.0125));
 
           const sim: SimSnake = {
             id: snake.id,
-            spine: createSpine(spawnX, spawnY, angle + 1.2, 23, segLen, baseRad),
+            spine: createSpine(spawnX, spawnY, angle + 1.2, 23, SNAKE_REF_SEG_LEN, SNAKE_REF_BASE_RAD),
             targetX: spawnX,
             targetY: spawnY,
             retargetTimer: 1.5 + Math.random() * 3,
@@ -322,8 +384,8 @@ export function TerrariumCanvas({
     const screenToWorld = (clientX: number, clientY: number) => {
       const rect = liveCanvas.getBoundingClientRect();
       return {
-        x: clientX - rect.left,
-        y: clientY - rect.top,
+        x: (clientX - rect.left) / worldScale,
+        y: (clientY - rect.top) / worldScale,
       };
     };
 
@@ -333,10 +395,11 @@ export function TerrariumCanvas({
       if (phaseRef.current !== 'playing') return;
       const pt = screenToWorld(e.clientX, e.clientY);
       const displayed = snakesRef.current.filter((s) => s.onDisplay);
+      const hoverPad = Math.max(12, 12 / worldScale);
       let found: string | null = null;
       for (let i = displayed.length - 1; i >= 0; i--) {
         const sim = simMap.get(displayed[i].id);
-        if (sim && hitTestSpine(sim.spine, pt.x, pt.y, 12)) {
+        if (sim && hitTestSpine(sim.spine, pt.x, pt.y, hoverPad)) {
           found = displayed[i].id;
           break;
         }
@@ -349,11 +412,12 @@ export function TerrariumCanvas({
       if (phaseRef.current !== 'playing') return;
       const pt = screenToWorld(e.clientX, e.clientY);
       const displayed = snakesRef.current.filter((s) => s.onDisplay);
+      const tapPad = Math.max(14, 16 / worldScale);
 
       for (let i = displayed.length - 1; i >= 0; i--) {
         const snake = displayed[i];
         const sim = simMap.get(snake.id);
-        if (sim && hitTestSpine(sim.spine, pt.x, pt.y, 14)) {
+        if (sim && hitTestSpine(sim.spine, pt.x, pt.y, tapPad)) {
           sim.highlightPulse = 1;
           sim.spine.tongueActive = 0.42;
           sim.isResting = false;
@@ -413,8 +477,9 @@ export function TerrariumCanvas({
 
     const rebuildStaticLayer = () => {
       const props = getPropsLayout();
+      const pxScale = dpr * worldScale;
       sctx.save();
-      sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      sctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
 
       // 1. Floor backdrop
       if (backdropLoaded && backdropImg.naturalWidth > 0) {
@@ -776,12 +841,7 @@ export function TerrariumCanvas({
         elapsedTotal += dt;
         waterRippleCooldown = Math.max(0, waterRippleCooldown - dt);
         const props = getPropsLayout();
-        const bounds = {
-          minX: 44,
-          maxX: width - 44,
-          minY: 74,
-          maxY: height - 74,
-        };
+        const bounds = getPlayableBounds();
 
         const displayed = snakesRef.current.filter((s) => s.onDisplay);
         for (const snake of displayed) {
@@ -846,9 +906,11 @@ export function TerrariumCanvas({
       }
 
       // Only clear and draw transparent live snake layer!
+      const pxScale = dpr * worldScale;
       ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, width, height);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+      ctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
 
       const displayed = snakesRef.current.filter((s) => s.onDisplay);
       for (const snake of displayed) {

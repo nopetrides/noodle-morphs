@@ -22,6 +22,7 @@ export interface DesktopWindowUpdate {
 export interface PlatformCapabilities {
   isDesktop: boolean;
   isPackagedRelease: boolean;
+  isSteamDeck: boolean;
   nativeStorage: boolean;
   windowManagement: boolean;
   internalRenderScale: boolean;
@@ -39,6 +40,8 @@ export interface DesktopSteamDiagnostics {
   personaName: string | null;
   steamId64: string | null;
   isSteamDeck: boolean;
+  cloudEnabledForAccount: boolean;
+  cloudEnabledForApp: boolean;
   subscribedWorkshopCount: number;
   error: string | null;
 }
@@ -64,6 +67,18 @@ export interface NoodleMorphsDesktopBridge {
   storageWrite: (key: string, value: string) => Promise<boolean>;
   storageDelete: (key: string) => Promise<boolean>;
   openSteamOverlay: () => Promise<{ ok: boolean; error?: string }>;
+  steamUnlockAchievement: (achievementId: string) => Promise<{ ok: boolean; unlocked: boolean }>;
+  steamSetRichPresence: (payload: {
+    steamDisplay: string;
+    status: string;
+    tokens: Record<string, string>;
+  }) => Promise<{ ok: boolean }>;
+  steamShowFloatingTextInput: (rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => Promise<{ ok: boolean }>;
   setTargetFps: (fps: number) => void;
   setOverlayKeepAlive: (active: boolean) => void;
   onAppSuspend: (listener: () => void) => () => void;
