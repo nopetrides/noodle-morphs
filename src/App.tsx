@@ -41,6 +41,7 @@ import {
   getIncubatorUpgradePrice,
   getMaxDisplaySlots,
   getMissingLoci,
+  getRecoverySecondsNeeded,
   hasTriplicateMorph,
   isHissDepotUnlocked,
   isJeanPoolUnlocked,
@@ -136,6 +137,7 @@ function buildFreshGame(gameConfig: GameConfig = DEFAULT_GAME_CONFIG) {
     damId: starters[1].id,
     clutchDurationSec: breedDur,
     clutchRemainingSec: Math.min(18, breedDur), // brisk first clutch so new players hatch soon
+    clutchReadyAt: null as number | null,
     clutchReady: false,
     clutchesHatched: 0,
     settings: { heatLampOn: true, muted: false } as TerrariumSettings,
@@ -230,9 +232,23 @@ export default function App() {
   const [clutchRemainingSec, setClutchRemainingSec] = useState<number>(() =>
     autostartBoot ? autostartBoot.state.clutchRemainingSec : 120
   );
+  const [clutchReadyAt, setClutchReadyAt] = useState<number | null>(() => {
+    if (!autostartBoot || autostartBoot.state.clutchReady) return null;
+    return (
+      autostartBoot.state.clutchReadyAt ??
+      Date.now() + autostartBoot.state.clutchRemainingSec * 1000
+    );
+  });
   const [clutchReady, setClutchReady] = useState<boolean>(() =>
     autostartBoot ? autostartBoot.state.clutchReady : false
   );
+  const clutchDurationSecRef = useRef<number>(clutchDurationSec);
+  clutchDurationSecRef.current = clutchDurationSec;
+  const clutchRemainingSecRef = useRef<number>(clutchRemainingSec);
+  clutchRemainingSecRef.current = clutchRemainingSec;
+  const clutchReadyAtRef = useRef<number | null>(clutchReadyAt);
+  clutchReadyAtRef.current = clutchReadyAt;
+  const lastSimClockMsRef = useRef<number>(Date.now());
   const [clutchesHatched, setClutchesHatched] = useState<number>(() =>
     autostartBoot ? autostartBoot.state.clutchesHatched : 0
   );
@@ -424,6 +440,7 @@ export default function App() {
       damId,
       clutchDurationSec,
       clutchRemainingSec,
+      clutchReadyAt: clutchReadyAtRef.current,
       clutchReady,
       clutchesHatched,
       settings,
@@ -445,6 +462,7 @@ export default function App() {
     damId,
     clutchDurationSec,
     clutchRemainingSec,
+    clutchReadyAt,
     clutchReady,
     clutchesHatched,
     settings,
@@ -516,65 +534,138 @@ export default function App() {
     return () => document.removeEventListener('focusin', handleFocusIn);
   }, []);
 
-  // Unified 1Hz idle simulation tick
+  // Timestamp-based real-time wall-clock simulation tick (survives app close, tab throttle, OS sleep & Pause)
   useEffect(() => {
     if (phase !== 'playing' || needsStarterConfirm || !sire || !dam) return;
 
-    const timer = window.setInterval(() => {
-      const isActivelyBreeding =
-        !clutchReady && activeClutch === null && pairCanBreedNow && clutchRemainingSec > 0;
+    const parentIds = new Set<string>([sire.id, dam.id]);
 
-      // 1. Tick incubator countdown
-      if (isActivelyBreeding) {
-        setClutchRemainingSec((prev) => {
-          const next = Math.max(0, prev - 1);
-          if (next <= 0 && prev > 0) {
+    const syncRealTimeClock = () => {
+      const now = Date.now();
+      const elapsedSec = Math.max(0, (now - lastSimClockMsRef.current) / 1000);
+      lastSimClockMsRef.current = now;
+
+      let activelyBreedingNow = false;
+      let handledVigor = false;
+
+      if (!clutchReady && activeClutch === null) {
+        const readyAt = clutchReadyAtRef.current;
+        if (readyAt !== null) {
+          const rawRem = (readyAt - now) / 1000;
+          if (rawRem <= 0) {
+            const postFinishSec = Math.max(0, (now - readyAt) / 1000);
+            const preFinishSec = Math.max(0, elapsedSec - postFinishSec);
+            clutchReadyAtRef.current = null;
+            setClutchReadyAt(null);
+            setClutchRemainingSec(0);
             setClutchReady(true);
-            setSnakes((currSnakes) =>
-              currSnakes.map((s) =>
-                s.id === sire.id || s.id === dam.id
+            setSnakes((currSnakes) => {
+              const afterPre = recoverSnakesVigor(currSnakes, parentIds, preFinishSec);
+              const afterSpend = afterPre.map((s) =>
+                parentIds.has(s.id)
                   ? { ...s, currentVigor: Math.max(0, s.currentVigor - BREED_VIGOR_COST) }
                   : s
-              )
-            );
+              );
+              return recoverSnakesVigor(afterSpend, new Set<string>(), postFinishSec);
+            });
+            handledVigor = true;
+          } else {
+            const maxDur = clutchDurationSecRef.current;
+            let clampedRem = rawRem;
+            if (rawRem > maxDur) {
+              // Guard against backward OS clock jumps inflating remaining time beyond clutchDurationSec
+              clampedRem = maxDur;
+              const clampedReadyAt = now + maxDur * 1000;
+              clutchReadyAtRef.current = clampedReadyAt;
+              setClutchReadyAt(clampedReadyAt);
+            }
+            activelyBreedingNow = true;
+            if (Math.ceil(clampedRem) !== Math.ceil(clutchRemainingSecRef.current)) {
+              setClutchRemainingSec(clampedRem);
+            }
           }
-          return next;
-        });
+        } else {
+          // Pair was resting/recovering vigor — check if real elapsed time recovered them enough to start breeding
+          const sireWait = !canSnakeBreed(sire) ? getRecoverySecondsNeeded(sire) : 0;
+          const damWait = !canSnakeBreed(dam) ? getRecoverySecondsNeeded(dam) : 0;
+          const vigorWaitSec = Math.max(sireWait, damWait);
+          if (vigorWaitSec <= elapsedSec) {
+            const breedElapsed = Math.max(0, elapsedSec - vigorWaitSec);
+            const baseRem = clutchRemainingSecRef.current;
+            if (breedElapsed >= baseRem) {
+              const postFinishSec = Math.max(0, breedElapsed - baseRem);
+              clutchReadyAtRef.current = null;
+              setClutchReadyAt(null);
+              setClutchRemainingSec(0);
+              setClutchReady(true);
+              setSnakes((currSnakes) => {
+                const afterWait = recoverSnakesVigor(currSnakes, new Set<string>(), vigorWaitSec);
+                const afterPre = recoverSnakesVigor(afterWait, parentIds, baseRem);
+                const afterSpend = afterPre.map((s) =>
+                  parentIds.has(s.id)
+                    ? { ...s, currentVigor: Math.max(0, s.currentVigor - BREED_VIGOR_COST) }
+                    : s
+                );
+                return recoverSnakesVigor(afterSpend, new Set<string>(), postFinishSec);
+              });
+              handledVigor = true;
+            } else {
+              const nextRem = Math.max(0, baseRem - breedElapsed);
+              const nextReadyAt = now + nextRem * 1000;
+              clutchReadyAtRef.current = nextReadyAt;
+              setClutchReadyAt(nextReadyAt);
+              setClutchRemainingSec(nextRem);
+              activelyBreedingNow = true;
+              if (vigorWaitSec > 0 || breedElapsed > 0) {
+                setSnakes((currSnakes) => {
+                  const afterWait = recoverSnakesVigor(currSnakes, new Set<string>(), vigorWaitSec);
+                  return recoverSnakesVigor(afterWait, parentIds, breedElapsed);
+                });
+                handledVigor = true;
+              }
+            }
+          }
+        }
       }
 
-      // 2. Recover vigour for non-breeding snakes
-      const activeIds = isActivelyBreeding
-        ? new Set<string>([sire.id, dam.id])
-        : new Set<string>();
-      setSnakes((currSnakes) => recoverSnakesVigor(currSnakes, activeIds, 1));
+      // 2. Recover vigour for non-breeding snakes over real wall-clock elapsed time
+      if (!handledVigor && elapsedSec > 0) {
+        const activeIds = activelyBreedingNow ? parentIds : new Set<string>();
+        setSnakes((currSnakes) => recoverSnakesVigor(currSnakes, activeIds, elapsedSec));
+      }
 
-      // 3. Tick Jean Pool restock cooldown (only when Jean Pool is enabled)
-      if (jeanPoolEnabled) {
+      // 3. Tick Jean Pool restock cooldown over real wall-clock elapsed time
+      if (jeanPoolEnabled && elapsedSec > 0) {
         setEconomy((prev) => {
           if (prev.jeanPool.cooldownRemainingSec <= 0) return prev;
           return {
             ...prev,
             jeanPool: {
               ...prev.jeanPool,
-              cooldownRemainingSec: Math.max(0, prev.jeanPool.cooldownRemainingSec - 1),
+              cooldownRemainingSec: Math.max(0, prev.jeanPool.cooldownRemainingSec - elapsedSec),
             },
           };
         });
       }
-    }, 1000);
+    };
 
-    return () => window.clearInterval(timer);
-  }, [
-    phase,
-    needsStarterConfirm,
-    clutchReady,
-    activeClutch,
-    pairCanBreedNow,
-    clutchRemainingSec,
-    sire,
-    dam,
-    jeanPoolEnabled,
-  ]);
+    // Sync immediately on mount / unpause / visibility restore / window focus, plus steady 1 Hz ticks
+    syncRealTimeClock();
+    const timer = window.setInterval(syncRealTimeClock, 1000);
+    const handleVisibilityOrFocus = () => {
+      if (!document.hidden) {
+        syncRealTimeClock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [phase, needsStarterConfirm, clutchReady, activeClutch, sire, dam, jeanPoolEnabled]);
 
   // --- Save Slot, Title, New Game, and Load Transitions ---
 
@@ -618,6 +709,14 @@ export default function App() {
         ? loaded.clutchDurationSec
         : computePairBreedDurationSec(loadedSire, loadedDam, effectiveDepot);
 
+      const clampedRem = Math.min(loaded.clutchRemainingSec, cleanDur);
+      const nextReadyAt = loaded.clutchReady
+        ? null
+        : loaded.clutchReadyAt !== null
+          ? Math.min(loaded.clutchReadyAt, Date.now() + cleanDur * 1000)
+          : null;
+      lastSimClockMsRef.current = Date.now();
+
       setActiveSlotId(slotId);
       setLastActiveSlotId(slotId);
       setGameConfig(nextConfig);
@@ -627,7 +726,8 @@ export default function App() {
       setSireId(loadedSire.id);
       setDamId(loadedDam.id);
       setClutchDurationSec(cleanDur);
-      setClutchRemainingSec(Math.min(loaded.clutchRemainingSec, cleanDur));
+      setClutchRemainingSec(clampedRem);
+      setClutchReadyAt(nextReadyAt);
       setClutchReady(loaded.clutchReady);
       setClutchesHatched(loaded.clutchesHatched);
       setSettings(loaded.settings);
@@ -673,6 +773,7 @@ export default function App() {
       setDamId(fresh.damId);
       setClutchDurationSec(fresh.clutchDurationSec);
       setClutchRemainingSec(fresh.clutchRemainingSec);
+      setClutchReadyAt(null);
       setClutchReady(false);
       setClutchesHatched(0);
       setSettings(fresh.settings);
@@ -695,6 +796,7 @@ export default function App() {
         damId,
         clutchDurationSec,
         clutchRemainingSec,
+        clutchReadyAt: clutchReadyAtRef.current,
         clutchReady,
         clutchesHatched,
         settings,
@@ -747,6 +849,7 @@ export default function App() {
         damId,
         clutchDurationSec,
         clutchRemainingSec,
+        clutchReadyAt: clutchReadyAtRef.current,
         clutchReady,
         clutchesHatched,
         settings,
@@ -763,6 +866,7 @@ export default function App() {
     setDamId('');
     setClutchDurationSec(120);
     setClutchRemainingSec(120);
+    setClutchReadyAt(null);
     setClutchReady(false);
     setClutchesHatched(0);
     setEconomy(createDefaultEconomyState());
@@ -811,12 +915,18 @@ export default function App() {
     setDamId(fresh.damId);
     setClutchDurationSec(fresh.clutchDurationSec);
     setClutchRemainingSec(fresh.clutchRemainingSec);
+    setClutchReadyAt(null);
     setClutchReady(false);
     setEconomy(fresh.economy);
   }, [gameConfig]);
 
   const handleConfirmStarters = useCallback(() => {
     audioEngine.playSoftClick();
+    const now = Date.now();
+    const nextReadyAt = now + clutchRemainingSec * 1000;
+    lastSimClockMsRef.current = now;
+    clutchReadyAtRef.current = nextReadyAt;
+    setClutchReadyAt(nextReadyAt);
     setNeedsStarterConfirm(false);
     if (activeSlotId !== null && snakes.length >= 2) {
       saveToSlot(activeSlotId, {
@@ -827,6 +937,7 @@ export default function App() {
         damId,
         clutchDurationSec,
         clutchRemainingSec,
+        clutchReadyAt: nextReadyAt,
         clutchReady,
         clutchesHatched,
         settings,
@@ -1012,9 +1123,19 @@ export default function App() {
       setDamId(nextDamId);
 
       if (!clutchReady) {
+        const now = Date.now();
         const nextDur = computePairBreedDurationSec(nextSire, nextDam, effectiveHissDepot);
+        const liveRem =
+          clutchReadyAtRef.current !== null
+            ? Math.max(0, (clutchReadyAtRef.current - now) / 1000)
+            : clutchRemainingSecRef.current;
+        const clampedRem = Math.min(liveRem, nextDur);
+        const nextPairCanBreed = canSnakeBreed(nextSire) && canSnakeBreed(nextDam);
+        const nextReadyAt = nextPairCanBreed ? now + clampedRem * 1000 : null;
+        clutchReadyAtRef.current = nextReadyAt;
         setClutchDurationSec(nextDur);
-        setClutchRemainingSec((prev) => Math.min(prev, nextDur));
+        setClutchRemainingSec(clampedRem);
+        setClutchReadyAt(nextReadyAt);
       }
     },
     [sire, dam, snakes, clutchReady, effectiveHissDepot]
@@ -1023,20 +1144,30 @@ export default function App() {
   const handleWarmIncubator = useCallback(() => {
     if (!DEV_TOOLS_ENABLED || !pairCanBreedNow || clutchReady || !sire || !dam) return;
     audioEngine.playSoftClick();
-    setClutchRemainingSec((prev) => {
-      const next = Math.max(0, prev - 5);
-      if (next <= 0 && prev > 0) {
-        setClutchReady(true);
-        setSnakes((currSnakes) =>
-          currSnakes.map((s) =>
-            s.id === sire.id || s.id === dam.id
-              ? { ...s, currentVigor: Math.max(0, s.currentVigor - BREED_VIGOR_COST) }
-              : s
-          )
-        );
-      }
-      return next;
-    });
+    const now = Date.now();
+    const baseRem =
+      clutchReadyAtRef.current !== null
+        ? Math.max(0, (clutchReadyAtRef.current - now) / 1000)
+        : clutchRemainingSecRef.current;
+    const next = Math.max(0, baseRem - 5);
+    if (next <= 0 && baseRem > 0) {
+      clutchReadyAtRef.current = null;
+      setClutchReadyAt(null);
+      setClutchRemainingSec(0);
+      setClutchReady(true);
+      setSnakes((currSnakes) =>
+        currSnakes.map((s) =>
+          s.id === sire.id || s.id === dam.id
+            ? { ...s, currentVigor: Math.max(0, s.currentVigor - BREED_VIGOR_COST) }
+            : s
+        )
+      );
+    } else {
+      const nextReadyAt = now + next * 1000;
+      clutchReadyAtRef.current = nextReadyAt;
+      setClutchReadyAt(nextReadyAt);
+      setClutchRemainingSec(next);
+    }
   }, [pairCanBreedNow, clutchReady, sire, dam]);
 
   const handleOpenHatch = useCallback(() => {
@@ -1276,12 +1407,18 @@ export default function App() {
         }
       }
 
+      const now = Date.now();
       const nextDur = computePairBreedDurationSec(resolvedSire, resolvedDam, effectiveHissDepot);
+      const nextPairCanBreed = canSnakeBreed(resolvedSire) && canSnakeBreed(resolvedDam);
+      const nextReadyAt = nextPairCanBreed ? now + nextDur * 1000 : null;
+      lastSimClockMsRef.current = now;
+      clutchReadyAtRef.current = nextReadyAt;
       setSireId(resolvedSire.id);
       setDamId(resolvedDam.id);
       setClutchesHatched((c) => c + 1);
       setClutchDurationSec(nextDur);
       setClutchRemainingSec(nextDur);
+      setClutchReadyAt(nextReadyAt);
       setClutchReady(false);
       setActiveClutch(null);
     },
@@ -1366,9 +1503,19 @@ export default function App() {
         const clamped = Math.max(0, Math.min(prev.hissDepot.incubatorMaxLevel, Math.floor(level)));
         const nextDepot = { ...prev.hissDepot, incubatorActiveLevel: clamped };
         if (!clutchReady) {
+          const now = Date.now();
           const nextDur = computePairBreedDurationSec(sire, dam, nextDepot);
+          const liveRem =
+            clutchReadyAtRef.current !== null
+              ? Math.max(0, (clutchReadyAtRef.current - now) / 1000)
+              : clutchRemainingSecRef.current;
+          const clampedRem = Math.min(liveRem, nextDur);
+          const nextReadyAt =
+            canSnakeBreed(sire) && canSnakeBreed(dam) ? now + clampedRem * 1000 : null;
+          clutchReadyAtRef.current = nextReadyAt;
           setClutchDurationSec(nextDur);
-          setClutchRemainingSec((rem) => Math.min(rem, nextDur));
+          setClutchRemainingSec(clampedRem);
+          setClutchReadyAt(nextReadyAt);
         }
         return { ...prev, hissDepot: nextDepot };
       });
@@ -1473,6 +1620,7 @@ export default function App() {
     setDamId(fresh.damId);
     setClutchDurationSec(fresh.clutchDurationSec);
     setClutchRemainingSec(fresh.clutchRemainingSec);
+    setClutchReadyAt(null);
     setClutchReady(false);
     setClutchesHatched(0);
     setSettings(fresh.settings);

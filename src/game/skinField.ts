@@ -788,6 +788,18 @@ export const SKIN_FIELD_PRIMITIVES: Record<SkinFieldPrimitiveId, SkinField> = {
     },
   },
 
+  denim_twill: {
+    sample(u, v, seed, p) {
+      const freq = p?.frequency ?? 1.0;
+      // Classic 45-degree indigo denim twill weave + stonewashed central whisker fade
+      const twill = 0.5 + 0.5 * Math.sin((u * 92 * freq + v * 11.5) * Math.PI * 2);
+      const slub = fbm2D(u * 24, v * 6, seed + 4.1, 2);
+      const stonewash = 1 - smoothstep(0.05, 0.78, Math.abs(v));
+      const seamBand = smoothstep(0.62, 0.9, Math.abs(v));
+      return clamp(0.46 + (twill - 0.5) * 0.24 + (slub - 0.5) * 0.2 - stonewash * 0.26 + seamBand * 0.34, 0, 1);
+    },
+  },
+
   custom_map: {
     sample(u, v, _seed, p) {
       const id = p && typeof p.mapHash === 'number' ? String(p.mapHash) : undefined;
@@ -1076,6 +1088,18 @@ export function evaluateSkinPoint(
     const row = Math.floor((wv * 0.5 + 0.5) * 3.0);
     const col = Math.floor(wu * uFreq + (row % 2) * 0.5);
     accentMask = hash2D(col, row, seed + 41.2);
+  }
+
+  // For Denim Twill (The Jean Pool mascot), overlay crisp golden-copper jeans top-stitching seams
+  if (params.accentBandStrength > 0.05 && contributions.some((c) => c.field === 'denim_twill')) {
+    const seamLine = Math.exp(-Math.pow((Math.abs(v) - 0.54) / 0.055, 2));
+    const dash = smoothstep(0.15, 0.42, Math.sin(u * 64 * Math.PI * 2));
+    // Subtle curved pocket-arc stitch accents repeating down the flanks
+    const pocketU = ((u * 5.2 + 0.35) % 1) - 0.5;
+    const pocketArc = Math.exp(-Math.pow((Math.abs(v) - (0.28 - pocketU * pocketU * 0.85)) / 0.05, 2));
+    const pocketWindow = smoothstep(0.36, 0.26, Math.abs(pocketU));
+    const stitch = clamp(Math.max(seamLine * dash, pocketArc * pocketWindow * dash * 0.9), 0, 1);
+    accentMask = Math.max(accentMask, stitch * params.accentBandStrength);
   }
 
   // Banana / speckle flecking

@@ -249,6 +249,7 @@ export type SkinFieldPrimitiveId =
   | 'stepped_bismuth'
   | 'wind_wisps'
   | 'speckled_granite'
+  | 'denim_twill'
   | 'custom_map';
 
 export interface FieldContribution {

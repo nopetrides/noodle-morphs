@@ -288,3 +288,78 @@ test('Disabling Jean Pool and Hiss Depot gates unlocks and resets Hiss Depot mod
     'Title showcase with CustomMorphs enabled should be able to generate custom morphs'
   );
 });
+
+test('Timestamp-based hatch timer (clutchReadyAt) progresses while app is closed and deducts parent vigor on offline completion', () => {
+  const starters = createStarterSnakes().slice(0, 2);
+  const t0 = 1_700_000_000_000;
+  const readyAt = t0 + 90_000; // 90 seconds from save time
+  const initialSireVigor = starters[0].currentVigor;
+
+  const encoded = encodeSaveStateV2(
+    {
+      snakes: starters,
+      displayedIds: starters.map((s) => s.id),
+      discoveries: buildInitialDiscoveries(starters),
+      sireId: starters[0].id,
+      damId: starters[1].id,
+      clutchDurationSec: 120,
+      clutchRemainingSec: 90,
+      clutchReadyAt: readyAt,
+      clutchesHatched: 1,
+      settings: { heatLampOn: true, muted: false },
+    },
+    t0
+  );
+
+  assert.equal(encoded.readyAt, readyAt);
+
+  // 1. Reopen 35s later (still incubating): exact 55s remaining & same readyAt deadline
+  const mid = decodeSaveStateV2(encoded, t0 + 35_000);
+  assert.ok(mid);
+  assert.equal(mid.clutchReady, false);
+  assert.equal(mid.clutchRemainingSec, 55);
+  assert.equal(mid.clutchReadyAt, readyAt);
+  assert.equal(mid.snakes[0].currentVigor, initialSireVigor);
+
+  // 2. Reopen 95s later (5s past readyAt): clutch is immediately ready, parents spent vigor, and recovered 5s post-finish
+  const finished = decodeSaveStateV2(encoded, t0 + 95_000);
+  assert.ok(finished);
+  assert.equal(finished.clutchReady, true);
+  assert.equal(finished.clutchRemainingSec, 0);
+  assert.equal(finished.clutchReadyAt, null);
+  assert.ok(
+    finished.snakes[0].currentVigor < initialSireVigor,
+    'Offline hatch completion must deduct parent breeding vigor'
+  );
+
+  // 3. Reopen if system clock shifted backward: remaining time never inflates above clutchDurationSec
+  const clockRollback = decodeSaveStateV2(encoded, t0 - 600_000);
+  assert.ok(clockRollback);
+  assert.equal(clockRollback.clutchReady, false);
+  assert.equal(clockRollback.clutchRemainingSec, 120);
+
+  // 4. Exhausted parent offline recovery chains smoothly into incubation when player returns later
+  const tiredSnakes = starters.map((s, idx) => (idx === 0 ? { ...s, currentVigor: 5 } : s));
+  const tiredEncoded = encodeSaveStateV2(
+    {
+      snakes: tiredSnakes,
+      displayedIds: tiredSnakes.map((s) => s.id),
+      discoveries: buildInitialDiscoveries(tiredSnakes),
+      sireId: tiredSnakes[0].id,
+      damId: tiredSnakes[1].id,
+      clutchDurationSec: 60,
+      clutchRemainingSec: 60,
+      clutchReadyAt: null,
+      clutchesHatched: 2,
+      settings: { heatLampOn: true, muted: false },
+    },
+    t0
+  );
+  assert.equal(tiredEncoded.readyAt, undefined);
+
+  // Return 10 minutes later: sire recovered vigor AND completed the 60s clutch offline
+  const recoveredAndReady = decodeSaveStateV2(tiredEncoded, t0 + 600_000);
+  assert.ok(recoveredAndReady);
+  assert.equal(recoveredAndReady.clutchReady, true);
+  assert.equal(recoveredAndReady.clutchRemainingSec, 0);
+});

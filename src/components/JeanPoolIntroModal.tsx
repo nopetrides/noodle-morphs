@@ -1,6 +1,6 @@
 import { Sparkles, Store } from 'lucide-react';
-import jeanPoolMascot from '../assets/images/jean_pool_mascot_1795554052499.jpg';
 import { formatCurrency } from '../game/economy';
+import { ShopMascotCanvas } from './ShopMascotCanvas';
 
 interface JeanPoolIntroModalProps {
   money: number;
@@ -18,11 +18,9 @@ export function JeanPoolIntroModal({ money, onAcknowledge }: JeanPoolIntroModalP
     >
       <div className="w-full max-w-md rounded-2xl bg-[#1E1914] border border-[#6C8FB8]/55 shadow-2xl shadow-black/80 p-5 sm:p-6 text-[#F5EFE4] space-y-4 animate-card-reveal">
         <div className="flex items-center gap-4">
-          <img
-            src={jeanPoolMascot}
-            alt="The Jean Pool mascot — ball python peeking through denim jeans"
-            className="w-18 h-18 sm:w-20 sm:h-20 rounded-full object-cover border-2 border-[#7FA3CE]/65 shadow-md shrink-0"
-          />
+          <div className="w-18 h-18 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 border-[#7FA3CE]/65 shadow-md shrink-0 bg-[#141D29]">
+            <ShopMascotCanvas mascot="jean_pool" size={80} className="w-full h-full" />
+          </div>
           <div>
             <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#9BC1EC] mb-0.5">
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />

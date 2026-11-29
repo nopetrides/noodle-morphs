@@ -17,24 +17,27 @@ Tokens set by the game at runtime:
 
 ---
 
-## 2. Steam Achievements (`12` Achievements)
+## 2. Steam Achievements (`12` Achievements + Ready-to-Upload CSV & Icons)
 
-Create these exact API names in **Steamworks Partner → Stats & Achievements → Achievements** and publish:
+- **Bulk Import CSVs (upload both):**
+  1. `steam/1529670-achievements-definitions.csv` — achievement API names, permissions, and spoiler flags (`ACH_APEX_GEM` is marked `spoiler=true`).
+  2. `steam/1529670-achievements-localization.csv` — English display names & descriptions (`api_name,field,english`, 2 rows per achievement; required to clear Steamworks' *"Missing string in English"* notice).
+- **256×256 Game-Rendered Icons:** Every achievement has both an unlocked color icon (`steam/achievements/<API_NAME>.png`) and a locked monochrome icon (`steam/achievements/<API_NAME>_locked.png`) rendered directly from the game's Canvas2D engine. Regenerate anytime after tweaking morph art via `npm run steam:render-icons`.
 
-| API Name | Display Name | Description |
-|---|---|---|
-| `ACH_FIRST_CLUTCH` | First Hatch | Hatch your very first clutch of ball python eggs. |
-| `ACH_RECESSIVE_PROVE` | Hidden Potential | Prove out a visual recessive morph from Het genetics. |
-| `ACH_FIRST_SUPER` | Double Dosage | Hatch or own a homozygous 2× Super codominant morph. |
-| `ACH_BEL_COMPLEX` | Blue-Eyed Beauty | Breed or discover a Blue-Eyed Leucistic complex morph. |
-| `ACH_DESIGNER_TRIO` | Triple Stack | Own or discover a designer noodle expressing 3 or more visual genes. |
-| `ACH_FIRST_SYNTHESIS` | Alchemical Spark | Synthesize your first elemental or mineral fusion morph. |
-| `ACH_APEX_GEM` | Apex Crystalline | Synthesize a Tier 5 apex gem (Diamond, Sapphire, Bismuth, or Jade). |
-| `ACH_REAL_COLLECTOR` | Botanical Archivist | Discover 15 distinct real-world ball python morphs in the Morphdex. |
-| `ACH_ELEMENTAL_MASTER` | Periodic Breeder | Discover 20 distinct custom or elemental morphs in the Morphdex. |
-| `ACH_FULL_VIVARIUM` | Cozy Crowd | Display 6 or more noodles exploring your vivarium at the same time. |
-| `ACH_FIRST_SALE` | Boutique Breeder | Rehome your first noodle to earn vivarium funds. |
-| `ACH_WORKSHOP_PACK` | Community Genetics | Install or create a custom Gene Pack. |
+| API Name | Display Name | Description | Spoiler |
+|---|---|---|---|
+| `ACH_FIRST_CLUTCH` | First Hatch | Hatch your very first clutch of ball python eggs. | No |
+| `ACH_RECESSIVE_PROVE` | Hidden Potential | Prove out a visual recessive morph from Het genetics. | No |
+| `ACH_FIRST_SUPER` | Double Dosage | Hatch or own a homozygous 2× Super codominant morph. | No |
+| `ACH_BEL_COMPLEX` | Blue-Eyed Beauty | Breed or discover a Blue-Eyed Leucistic complex morph. | No |
+| `ACH_DESIGNER_TRIO` | Triple Stack | Own or discover a designer noodle expressing 3 or more visual genes. | No |
+| `ACH_FIRST_SYNTHESIS` | Alchemical Spark | Synthesize your first elemental or mineral fusion morph. | No |
+| `ACH_APEX_GEM` | Apex Crystalline | Synthesize a Tier 5 apex gem (Diamond, Sapphire, Bismuth, or Jade). | Yes |
+| `ACH_REAL_COLLECTOR` | Botanical Archivist | Discover 15 distinct real-world ball python morphs in the Morphdex. | No |
+| `ACH_ELEMENTAL_MASTER` | Periodic Breeder | Discover 20 distinct custom or elemental morphs in the Morphdex. | No |
+| `ACH_FULL_VIVARIUM` | Cozy Crowd | Display 6 or more noodles exploring your vivarium at the same time. | No |
+| `ACH_FIRST_SALE` | Boutique Breeder | Rehome your first noodle to earn vivarium funds. | No |
+| `ACH_WORKSHOP_PACK` | Community Genetics | Install or create a custom Gene Pack. | No |
 
 ---
 

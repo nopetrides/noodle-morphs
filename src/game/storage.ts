@@ -9,10 +9,13 @@ import {
 } from './contentFlags';
 import {
   BASE_MAX_DISPLAY_SNAKES,
+  BREED_VIGOR_COST,
+  canSnakeBreed,
   clampUint,
   createDefaultEconomyState,
   createDefaultHissDepotState,
   getMaxVigor,
+  getRecoverySecondsNeeded,
   recoverSnakesVigor,
 } from './economy';
 import {
@@ -93,6 +96,8 @@ export interface CompactSavePayloadV2 {
   damId: string;
   dur: number;
   rem: number;
+  /** UTC epoch ms when the actively incubating clutch finishes (timestamp-based real-time hatch timer) */
+  readyAt?: number;
   hatched: number;
   ready?: 1; // 1 when clutch already finished & deducted vigor (awaiting reveal)
   cfg: { lamp: boolean; mute: boolean };
@@ -109,6 +114,8 @@ export interface LoadedGameState {
   damId: string;
   clutchDurationSec: number;
   clutchRemainingSec: number;
+  /** UTC epoch ms when the active clutch finishes incubating (`null` when already ready or pair resting) */
+  clutchReadyAt: number | null;
   clutchReady: boolean;
   clutchesHatched: number;
   settings: TerrariumSettings;
@@ -228,10 +235,14 @@ function decodeCompactModAlleles(raw?: Record<string, 1 | 2>): ModAlleleMap | un
 }
 
 export function encodeSaveStateV2(
-  state: Omit<LoadedGameState, 'savedAt' | 'displayedIds' | 'economy' | 'clutchReady' | 'gameConfig'> & {
+  state: Omit<
+    LoadedGameState,
+    'savedAt' | 'displayedIds' | 'economy' | 'clutchReady' | 'clutchReadyAt' | 'gameConfig'
+  > & {
     displayedIds?: string[];
     economy?: EconomyState;
     clutchReady?: boolean;
+    clutchReadyAt?: number | null;
     gameConfig?: GameConfig;
   },
   now = Date.now()
@@ -309,6 +320,15 @@ export function encodeSaveStateV2(
 
   const economy = state.economy ?? createDefaultEconomyState();
   const gameConfig = normalizeGameConfig(state.gameConfig);
+  const hasReadyAt =
+    !state.clutchReady &&
+    typeof state.clutchReadyAt === 'number' &&
+    Number.isFinite(state.clutchReadyAt);
+  const effectiveRem = state.clutchReady
+    ? 0
+    : hasReadyAt
+      ? Math.max(0, Math.min(state.clutchDurationSec, (state.clutchReadyAt! - now) / 1000))
+      : Math.max(0, state.clutchRemainingSec);
 
   return {
     v: 2,
@@ -318,7 +338,8 @@ export function encodeSaveStateV2(
     sireId: state.sireId,
     damId: state.damId,
     dur: state.clutchDurationSec,
-    rem: Math.round(state.clutchRemainingSec * 10) / 10,
+    rem: Math.round(effectiveRem * 10) / 10,
+    ...(hasReadyAt ? { readyAt: Math.round(state.clutchReadyAt!) } : {}),
     hatched: state.clutchesHatched,
     ...(state.clutchReady ? { ready: 1 as const } : {}),
     cfg: {
@@ -621,14 +642,84 @@ export function decodeSaveStateV2(
 
   const elapsedSec =
     typeof payload.at === 'number' ? Math.max(0, (now - payload.at) / 1000) : 0;
-  const remaining = Math.max(0, (payload.rem ?? 120) - elapsedSec);
-  const clutchReady = payload.ready === 1 || remaining <= 0;
+  const durationSec = Math.max(1, payload.dur ?? 120);
+  const baseRem = Math.max(0, payload.rem ?? durationSec);
+  const sire = snakeById.get(payload.sireId) ?? snakes[0];
+  const dam =
+    snakeById.get(payload.damId) ?? snakes.find((s) => s.id !== sire?.id) ?? snakes[0];
+  const parentIds = new Set<string>([sire?.id ?? payload.sireId, dam?.id ?? payload.damId]);
 
-  // Recover vigour offline for resting snakes (and for parents during post-breed idle time!)
-  const activelyBreedingIds = clutchReady
-    ? new Set<string>()
-    : new Set<string>([payload.sireId, payload.damId]);
-  snakes = recoverSnakesVigor(snakes, activelyBreedingIds, elapsedSec);
+  let remaining = 0;
+  let clutchReady = false;
+  let clutchReadyAt: number | null = null;
+
+  if (payload.ready === 1) {
+    // Clutch already completed & spent parent vigor before this save was written
+    clutchReady = true;
+    remaining = 0;
+    clutchReadyAt = null;
+    snakes = recoverSnakesVigor(snakes, new Set<string>(), elapsedSec);
+  } else if (typeof payload.readyAt === 'number' && Number.isFinite(payload.readyAt)) {
+    // Timestamp-based real-time hatch deadline
+    const rawRem = (payload.readyAt - now) / 1000;
+    if (rawRem <= 0) {
+      // Finished while closed/away: recover non-parents pre-finish, spend parent vigor, recover all post-finish
+      clutchReady = true;
+      remaining = 0;
+      clutchReadyAt = null;
+      const postFinishSec = Math.max(0, (now - payload.readyAt) / 1000);
+      const preFinishSec = Math.max(0, elapsedSec - postFinishSec);
+      snakes = recoverSnakesVigor(snakes, parentIds, preFinishSec);
+      snakes = snakes.map((s) =>
+        parentIds.has(s.id)
+          ? { ...s, currentVigor: Math.max(0, s.currentVigor - BREED_VIGOR_COST) }
+          : s
+      );
+      snakes = recoverSnakesVigor(snakes, new Set<string>(), postFinishSec);
+    } else {
+      clutchReady = false;
+      remaining = Math.min(durationSec, rawRem);
+      clutchReadyAt = rawRem > durationSec ? now + durationSec * 1000 : payload.readyAt;
+      snakes = recoverSnakesVigor(snakes, parentIds, elapsedSec);
+    }
+  } else {
+    // Pair was resting/recovering vigor (or legacy v2 save without `readyAt`)
+    const sireWait = sire && !canSnakeBreed(sire) ? getRecoverySecondsNeeded(sire) : 0;
+    const damWait = dam && !canSnakeBreed(dam) ? getRecoverySecondsNeeded(dam) : 0;
+    const vigorWaitSec = Math.max(sireWait, damWait);
+
+    if (vigorWaitSec > 0 && elapsedSec < vigorWaitSec) {
+      // Still recovering vigor before incubation can begin
+      snakes = recoverSnakesVigor(snakes, new Set<string>(), elapsedSec);
+      remaining = Math.min(durationSec, baseRem);
+      clutchReady = false;
+      clutchReadyAt = null;
+    } else {
+      // Recover everyone during any initial vigor-wait window, then incubate with remaining offline time
+      if (vigorWaitSec > 0) {
+        snakes = recoverSnakesVigor(snakes, new Set<string>(), vigorWaitSec);
+      }
+      const breedElapsedSec = Math.max(0, elapsedSec - vigorWaitSec);
+      if (breedElapsedSec >= baseRem) {
+        clutchReady = true;
+        remaining = 0;
+        clutchReadyAt = null;
+        const postFinishSec = Math.max(0, breedElapsedSec - baseRem);
+        snakes = recoverSnakesVigor(snakes, parentIds, baseRem);
+        snakes = snakes.map((s) =>
+          parentIds.has(s.id)
+            ? { ...s, currentVigor: Math.max(0, s.currentVigor - BREED_VIGOR_COST) }
+            : s
+        );
+        snakes = recoverSnakesVigor(snakes, new Set<string>(), postFinishSec);
+      } else {
+        clutchReady = false;
+        remaining = Math.min(durationSec, Math.max(0, baseRem - breedElapsedSec));
+        clutchReadyAt = now + remaining * 1000;
+        snakes = recoverSnakesVigor(snakes, parentIds, breedElapsedSec);
+      }
+    }
+  }
 
   const gameConfig = normalizeGameConfig(payload.game);
   const hissDepotEnabled = hasContentFlag(gameConfig.contentFlags, ContentFlag.HissDepot);
@@ -662,8 +753,9 @@ export function decodeSaveStateV2(
     discoveries,
     sireId: payload.sireId,
     damId: payload.damId,
-    clutchDurationSec: payload.dur ?? 120,
+    clutchDurationSec: durationSec,
     clutchRemainingSec: remaining,
+    clutchReadyAt,
     clutchReady,
     clutchesHatched: payload.hatched ?? 0,
     settings: {
@@ -714,6 +806,7 @@ function decodeLegacyV1(raw: string, now = Date.now()): LoadedGameState | null {
       damId: parsed.damId,
       clutchDurationSec: parsed.clutchDurationSec ?? 120,
       clutchRemainingSec: remaining,
+      clutchReadyAt: remaining <= 0 ? null : now + remaining * 1000,
       clutchReady: remaining <= 0,
       clutchesHatched: parsed.clutchesHatched ?? 0,
       settings: {
@@ -731,11 +824,12 @@ function decodeLegacyV1(raw: string, now = Date.now()): LoadedGameState | null {
 
 export type SaveableGameState = Omit<
   LoadedGameState,
-  'savedAt' | 'displayedIds' | 'economy' | 'clutchReady' | 'gameConfig'
+  'savedAt' | 'displayedIds' | 'economy' | 'clutchReady' | 'clutchReadyAt' | 'gameConfig'
 > & {
   displayedIds?: string[];
   economy?: EconomyState;
   clutchReady?: boolean;
+  clutchReadyAt?: number | null;
   gameConfig?: GameConfig;
 };
 

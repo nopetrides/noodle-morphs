@@ -1,0 +1,25 @@
+api_name,field,english
+ACH_FIRST_CLUTCH,name,First Hatch
+ACH_FIRST_CLUTCH,description,Hatch your very first clutch of ball python eggs.
+ACH_RECESSIVE_PROVE,name,Hidden Potential
+ACH_RECESSIVE_PROVE,description,Prove out a visual recessive morph from Het genetics.
+ACH_FIRST_SUPER,name,Double Dosage
+ACH_FIRST_SUPER,description,Hatch or own a homozygous 2x Super codominant morph.
+ACH_BEL_COMPLEX,name,Blue-Eyed Beauty
+ACH_BEL_COMPLEX,description,Breed or discover a Blue-Eyed Leucistic complex morph.
+ACH_DESIGNER_TRIO,name,Triple Stack
+ACH_DESIGNER_TRIO,description,Own or discover a designer noodle expressing 3 or more visual genes.
+ACH_FIRST_SYNTHESIS,name,Alchemical Spark
+ACH_FIRST_SYNTHESIS,description,Synthesize your first elemental or mineral fusion morph.
+ACH_APEX_GEM,name,Apex Crystalline
+ACH_APEX_GEM,description,"Synthesize a Tier 5 apex gem (Diamond, Sapphire, Bismuth, or Jade)."
+ACH_REAL_COLLECTOR,name,Botanical Archivist
+ACH_REAL_COLLECTOR,description,Discover 15 distinct real-world ball python morphs in the Morphdex.
+ACH_ELEMENTAL_MASTER,name,Periodic Breeder
+ACH_ELEMENTAL_MASTER,description,Discover 20 distinct custom or elemental morphs in the Morphdex.
+ACH_FULL_VIVARIUM,name,Cozy Crowd
+ACH_FULL_VIVARIUM,description,Display 6 or more noodles exploring your vivarium at the same time.
+ACH_FIRST_SALE,name,Boutique Breeder
+ACH_FIRST_SALE,description,Rehome your first noodle to earn vivarium funds.
+ACH_WORKSHOP_PACK,name,Community Genetics
+ACH_WORKSHOP_PACK,description,Install or create a custom Gene Pack.

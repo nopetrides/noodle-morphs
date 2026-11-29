@@ -1,6 +1,6 @@
 import { Hammer, Sparkles } from 'lucide-react';
-import hissDepotMascot from '../assets/images/hiss_depot_mascot_1795554050643.jpg';
 import { formatCurrency } from '../game/economy';
+import { ShopMascotCanvas } from './ShopMascotCanvas';
 
 interface HissDepotIntroModalProps {
   money: number;
@@ -18,11 +18,9 @@ export function HissDepotIntroModal({ money, onAcknowledge }: HissDepotIntroModa
     >
       <div className="w-full max-w-md rounded-2xl bg-[#1E1914] border border-[#DF8342]/55 shadow-2xl shadow-black/80 p-5 sm:p-6 text-[#F5EFE4] space-y-4 animate-card-reveal">
         <div className="flex items-center gap-4">
-          <img
-            src={hissDepotMascot}
-            alt="The Hiss Depot mascot — ball python in a hardware apron"
-            className="w-18 h-18 sm:w-20 sm:h-20 rounded-full object-cover border-2 border-[#E69354]/70 shadow-md shrink-0"
-          />
+          <div className="w-18 h-18 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 border-[#E69354]/70 shadow-md shrink-0 bg-[#1B130E]">
+            <ShopMascotCanvas mascot="hiss_depot" size={80} className="w-full h-full" />
+          </div>
           <div>
             <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F3B078] mb-0.5">
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />

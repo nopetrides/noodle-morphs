@@ -21,9 +21,7 @@ import { getEnabledLoci } from '../game/genetics';
 import { getEnabledModLoci, isModSynthesisOnlyLocus } from '../game/modPacks';
 import type { EconomyState, InheritanceMode, SnakeEntity } from '../game/types';
 import { MiniSnakeCanvas } from './MiniSnakeCanvas';
-
-import JEAN_POOL_MASCOT from '../assets/images/jean_pool_mascot_1795554052499.jpg';
-import HISS_DEPOT_MASCOT from '../assets/images/hiss_depot_mascot_1795554050643.jpg';
+import { ShopMascotCanvas } from './ShopMascotCanvas';
 
 function formatCooldown(sec: number): string {
   const s = Math.max(0, Math.ceil(sec));
@@ -69,12 +67,8 @@ export function JeanPoolPanel({
     <div data-testid="jean-pool-panel" className="space-y-5">
       {/* Mascot & Store Header */}
       <div className="rounded-xl bg-[#20262E] border border-[#6C8FB8]/35 p-4 sm:p-5 flex flex-col sm:flex-row items-center gap-4">
-        <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden border-2 border-[#7CA0CA]/60 shadow-lg shadow-black/40 shrink-0 bg-[#251F19]">
-          <img
-            src={JEAN_POOL_MASCOT}
-            alt="The Jean Pool mascot: a cheerful ball python peeking out of denim jeans"
-            className="w-full h-full object-cover scale-115"
-          />
+        <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden border-2 border-[#7CA0CA]/60 shadow-lg shadow-black/40 shrink-0 bg-[#141D29]">
+          <ShopMascotCanvas mascot="jean_pool" size={96} className="w-full h-full" />
         </div>
         <div className="flex-1 text-center sm:text-left space-y-1">
           <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2">
@@ -276,12 +270,8 @@ export function HissDepotPanel({
     <div data-testid="hiss-depot-panel" className="space-y-5">
       {/* Mascot & Store Header */}
       <div className="rounded-xl bg-[#2D1F16] border border-[#DF8342]/40 p-4 sm:p-5 flex flex-col sm:flex-row items-center gap-4">
-        <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden border-2 border-[#EA944E]/70 shadow-lg shadow-black/40 shrink-0 bg-[#251F19]">
-          <img
-            src={HISS_DEPOT_MASCOT}
-            alt="The Hiss Depot mascot: a helpful ball python in a yellow hard hat and orange hardware apron"
-            className="w-full h-full object-cover scale-115"
-          />
+        <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden border-2 border-[#EA944E]/70 shadow-lg shadow-black/40 shrink-0 bg-[#1B130E]">
+          <ShopMascotCanvas mascot="hiss_depot" size={96} className="w-full h-full" />
         </div>
         <div className="flex-1 text-center sm:text-left space-y-1">
           <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2">

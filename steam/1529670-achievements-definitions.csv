@@ -1,0 +1,13 @@
+"api_name (required, unique; the name your game passes to the API)",setid (optional; the id of a set that already exists),"permission (one of Client, GameServer, OfficialGameServer)",spoiler (true or false),archived (true or false),"progress_stat_name (optional; the name of a stat that already exists, blank for no progress bar)","progress_stat_min (number, no lower than the stat's own min)","progress_stat_max (number, above min and no higher than the stat's own max)"
+ACH_FIRST_CLUTCH,,Client,false,false,,0,0
+ACH_RECESSIVE_PROVE,,Client,false,false,,0,0
+ACH_FIRST_SUPER,,Client,false,false,,0,0
+ACH_BEL_COMPLEX,,Client,false,false,,0,0
+ACH_DESIGNER_TRIO,,Client,false,false,,0,0
+ACH_FIRST_SYNTHESIS,,Client,false,false,,0,0
+ACH_APEX_GEM,,Client,true,false,,0,0
+ACH_REAL_COLLECTOR,,Client,false,false,,0,0
+ACH_ELEMENTAL_MASTER,,Client,false,false,,0,0
+ACH_FULL_VIVARIUM,,Client,false,false,,0,0
+ACH_FIRST_SALE,,Client,false,false,,0,0
+ACH_WORKSHOP_PACK,,Client,false,false,,0,0
