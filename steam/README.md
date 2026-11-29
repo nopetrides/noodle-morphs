@@ -22,7 +22,7 @@ Tokens set by the game at runtime:
 - **Bulk Import CSVs (upload both):**
   1. `steam/1529670-achievements-definitions.csv` — achievement API names, permissions, and spoiler flags (`ACH_APEX_GEM` is marked `spoiler=true`).
   2. `steam/1529670-achievements-localization.csv` — English display names & descriptions (`api_name,field,english`, 2 rows per achievement; required to clear Steamworks' *"Missing string in English"* notice).
-- **256×256 Game-Rendered Icons:** Every achievement has both an unlocked color icon (`steam/achievements/<API_NAME>.png`) and a locked monochrome icon (`steam/achievements/<API_NAME>_locked.png`) rendered directly from the game's Canvas2D engine. Regenerate anytime after tweaking morph art via `npm run steam:render-icons`.
+- **256×256 Game-Rendered Icons:** Every achievement has a 256×256 color icon (`steam/achievements/<API_NAME>.png`) rendered directly from the game's Canvas2D engine. Regenerate anytime after tweaking morph art via `npm run steam:render-icons`.
 
 | API Name | Display Name | Description | Spoiler |
 |---|---|---|---|

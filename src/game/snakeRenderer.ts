@@ -1,6 +1,7 @@
 import { resolveSkinSpecForPhenotype } from './genetics';
 import { getScaledSkinDimensions } from './renderSettings';
 import { type CachedSkinEntry, globalSkinCache } from './skinCache';
+import { getDerivedSnakeAnatomyMetrics } from './snakeAnatomyConfig';
 import { computeOutlineGeometry } from './spine';
 import type {
   SkinDebugStage,
@@ -214,7 +215,8 @@ function renderUVWarpedSkinRibbon(
   const texW = skinCanvas.width;
   const texH = skinCanvas.height;
 
-  for (let i = 0; i < left.length - 1; i++) {
+  // Draw tail-to-head so anterior neck and inner coils naturally layer over outer/posterior coils when balled or compacted
+  for (let i = left.length - 2; i >= 0; i--) {
     const l0 = left[i];
     const r0 = right[i];
     const l1 = left[i + 1];
@@ -316,9 +318,9 @@ export function renderProceduralSnake(
   const spec = skinSpecOverride ?? resolveSkinSpecForPhenotype(phenotype);
   const seed = seedOverride ?? phenotype.patternRule.variationSeed;
 
-  // Resolution scaling: crisp 256×64 for terrarium / large previews, compact 192×48 for mini cards,
-  // further scaled cleanly by Render Quality preset when set (<1.0)
-  const baseW = spine.baseRadius >= 11 ? 256 : 192;
+  // Resolution scaling derived from active anatomy config, scaled cleanly by Render Quality preset when <1.0
+  const anatomy = getDerivedSnakeAnatomyMetrics();
+  const baseW = spine.baseRadius >= 11 ? anatomy.highResSkinWidth : anatomy.miniSkinWidth;
   const baseH = spine.baseRadius >= 11 ? 64 : 48;
   const { width: texW, height: texH } =
     skinScale < 0.99 ? getScaledSkinDimensions(baseW, baseH, skinScale) : { width: baseW, height: baseH };
@@ -332,25 +334,46 @@ export function renderProceduralSnake(
   const bodyOpacity = debugStage === 'final' ? (palette.bodyOpacity ?? 1) : 1;
   const isTranslucent = bodyOpacity < 0.99;
 
-  // 1. Soft grounded contact shadow (lighter gossamer shadow for translucent Air / Glass / Diamond snakes)
+  // 1. Soft grounded contact shadow (lighter gossamer shadow for translucent Air / Glass / Diamond snakes,
+  //    plus elevated offset shadow under the lifted neck & head during periscoping)
   if (showShadow) {
+    const elev = Math.max(0, Math.min(1, spine.headElevation ?? 0));
+    const shadowAlpha = 0.34 * (0.22 + 0.78 * bodyOpacity);
     ctx.save();
     ctx.translate(Math.cos(lightAngle) * 5, Math.sin(lightAngle) * 6);
-    traceSmoothClosedLoop(ctx, loop);
-    const shadowAlpha = 0.34 * (0.22 + 0.78 * bodyOpacity);
     ctx.fillStyle = `rgba(12, 9, 6, ${shadowAlpha.toFixed(3)})`;
+    traceSmoothClosedLoop(ctx, loop);
     ctx.fill();
+    if (elev < 0.05) {
+      traceSculptedHeadAtSpine(ctx, spine);
+      ctx.fill();
+    }
     ctx.restore();
+
+    if (elev >= 0.05) {
+      // Lifted head & anterior neck cast a softer, further-offset shadow on the substrate below
+      const lx = Math.cos(lightAngle);
+      const ly = Math.sin(lightAngle);
+      const elevAlpha = shadowAlpha * (1 - elev * 0.32);
+      ctx.save();
+      ctx.translate(lx * (5 + elev * 10), ly * (6 + elev * 11));
+      ctx.fillStyle = `rgba(12, 9, 6, ${elevAlpha.toFixed(3)})`;
+      traceSculptedHeadAtSpine(ctx, spine);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
-  // 2. Selection glow ring (clean warm brass outline)
+  // 2. Selection glow ring (clean warm brass outline around both body and sculpted head)
   if (selected || highlightPulse > 0.01) {
     ctx.save();
-    traceSmoothClosedLoop(ctx, loop);
     ctx.strokeStyle = selected
       ? 'rgba(244, 211, 134, 0.88)'
       : `rgba(248, 224, 152, ${Math.min(0.85, highlightPulse * 0.85)})`;
     ctx.lineWidth = selected ? 5 : 4;
+    traceSmoothClosedLoop(ctx, loop);
+    ctx.stroke();
+    traceOpenSculptedHeadAtSpine(ctx, spine);
     ctx.stroke();
     ctx.restore();
   }
@@ -432,15 +455,180 @@ export function renderProceduralSnake(
   ctx.restore();
 }
 
+// --- Sculpted V3 ("Natural-Cute") Rigid Ball Python Skull Geometry ---
+
+const V3_HEAD_LENGTH_RATIO = 1.64;
+const V3_HEAD_STATIONS: ReadonlyArray<readonly [number, number]> = [
+  [0.0, 0.5], // neck base (crisp skull-to-neck pinch)
+  [0.1, 0.83], // rear skull widens
+  [0.23, 1.0], // widest muscular jaw cheeks
+  [0.39, 0.9], // cheeks taper forward
+  [0.51, 0.7], // pre-orbital narrowing
+  [0.59, 0.64], // orbital eye socket shelf
+  [0.71, 0.59], // snout bridge extends
+  [0.83, 0.57], // rounded labial heat-pit cushion ("puppy snout")
+  [0.93, 0.47], // nostril rounding
+  [0.98, 0.28], // blunt rostral curve
+  [1.0, 0.0], // soft rostral tip
+];
+
+function sampleHeadHalfWidth(s: number): number {
+  const c = Math.max(0, Math.min(1, s));
+  for (let i = 1; i < V3_HEAD_STATIONS.length; i++) {
+    if (c <= V3_HEAD_STATIONS[i][0]) {
+      const [s0, w0] = V3_HEAD_STATIONS[i - 1];
+      const [s1, w1] = V3_HEAD_STATIONS[i];
+      const u = (c - s0) / Math.max(1e-5, s1 - s0);
+      return w0 + (w1 - w0) * (u * u * (3 - 2 * u));
+    }
+  }
+  return 0;
+}
+
+function getHeadFrame(spine: SnakeSpine): {
+  baseX: number;
+  baseY: number;
+  angle: number;
+  maxHalfW: number;
+  headLen: number;
+} | null {
+  const head = spine.points[1] ?? spine.points[0];
+  if (!head) return null;
+  const elev = Math.max(0, Math.min(1, spine.headElevation ?? 0));
+  const perspectiveBoost = 1 + elev * 0.065;
+  const maxHalfW = Math.max(3.2, spine.baseRadius * 0.62 * perspectiveBoost);
+  const headLen = maxHalfW * 2 * V3_HEAD_LENGTH_RATIO;
+  const backShift = spine.segmentLength * 0.18;
+  return {
+    baseX: head.x - Math.cos(head.angle) * backShift,
+    baseY: head.y - Math.sin(head.angle) * backShift,
+    angle: head.angle,
+    maxHalfW,
+    headLen,
+  };
+}
+
+function colorWithAlpha(color: string, alpha: number): string {
+  const a = Math.max(0, Math.min(1, alpha));
+  if (color.startsWith('#')) {
+    const clean = color.slice(1);
+    const full =
+      clean.length === 3
+        ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+        : clean;
+    const n = parseInt(full, 16);
+    if (!Number.isNaN(n)) {
+      const r = (n >> 16) & 255;
+      const g = (n >> 8) & 255;
+      const b = n & 255;
+      return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+    }
+  }
+  const rgbMatch = color.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  if (rgbMatch) {
+    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${a.toFixed(3)})`;
+  }
+  return color;
+}
+
+function buildLocalHeadSidePoints(
+  maxHalfW: number,
+  headLen: number,
+  startS = 0
+): { left: Array<{ x: number; y: number }>; right: Array<{ x: number; y: number }>; tip: { x: number; y: number } } {
+  const left: Array<{ x: number; y: number }> = [];
+  const right: Array<{ x: number; y: number }> = [];
+  const steps = 22;
+  for (let i = 0; i <= steps; i++) {
+    const s = startS + (1 - startS) * (i / steps);
+    const x = s * headLen;
+    const baseW = sampleHeadHalfWidth(s) * maxHalfW;
+    // Subtle scalloped labial heat-pit rim along snout sides (s = 0.72..0.92)
+    const pitRipple =
+      s > 0.72 && s < 0.92
+        ? Math.sin(((s - 0.72) / 0.2) * Math.PI * 4) * maxHalfW * 0.017
+        : 0;
+    const y = baseW + pitRipple;
+    if (i < steps) {
+      left.push({ x, y: -y });
+      right.push({ x, y });
+    }
+  }
+  return { left, right, tip: { x: headLen + maxHalfW * 0.01, y: 0 } };
+}
+
+function buildLocalHeadContour(maxHalfW: number, headLen: number): Array<{ x: number; y: number }> {
+  const { left, right, tip } = buildLocalHeadSidePoints(maxHalfW, headLen, 0);
+  const neckW = sampleHeadHalfWidth(0) * maxHalfW;
+  const contour: Array<{ x: number; y: number }> = [
+    { x: -headLen * 0.08, y: -neckW * 0.94 },
+    ...left,
+    tip,
+  ];
+  for (let i = right.length - 1; i >= 0; i--) {
+    contour.push(right[i]);
+  }
+  contour.push({ x: -headLen * 0.08, y: neckW * 0.94 });
+  return contour;
+}
+
+/**
+ * Traces ONLY the open-back cheek -> snout -> cheek rim starting at s = 0.04 so no
+ * hard outline bar is ever drawn across the back of the neck.
+ */
+function traceOpenHeadOutline(
+  ctx: CanvasRenderingContext2D,
+  maxHalfW: number,
+  headLen: number
+): void {
+  const { left, right, tip } = buildLocalHeadSidePoints(maxHalfW, headLen, 0.04);
+  const pts: Array<{ x: number; y: number }> = [...left, tip];
+  for (let i = right.length - 1; i >= 0; i--) {
+    pts.push(right[i]);
+  }
+  if (pts.length < 3) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const curr = pts[i];
+    const next = pts[i + 1];
+    ctx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) * 0.5, (curr.y + next.y) * 0.5);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last.x, last.y);
+}
+
+function traceSculptedHeadAtSpine(ctx: CanvasRenderingContext2D, spine: SnakeSpine): void {
+  const frame = getHeadFrame(spine);
+  if (!frame) return;
+  ctx.save();
+  ctx.translate(frame.baseX, frame.baseY);
+  ctx.rotate(frame.angle);
+  const contour = buildLocalHeadContour(frame.maxHalfW, frame.headLen);
+  traceSmoothClosedLoop(ctx, contour);
+  ctx.restore();
+}
+
+function traceOpenSculptedHeadAtSpine(ctx: CanvasRenderingContext2D, spine: SnakeSpine): void {
+  const frame = getHeadFrame(spine);
+  if (!frame) return;
+  ctx.save();
+  ctx.translate(frame.baseX, frame.baseY);
+  ctx.rotate(frame.angle);
+  traceOpenHeadOutline(ctx, frame.maxHalfW, frame.headLen);
+  ctx.restore();
+}
+
 function drawTongue(ctx: CanvasRenderingContext2D, spine: SnakeSpine, isUpsideDown: boolean): void {
-  const head = spine.points[0];
+  const frame = getHeadFrame(spine);
+  if (!frame) return;
   const progress = Math.sin((spine.tongueActive / 0.42) * Math.PI);
   const length = spine.baseRadius * (0.65 + 0.7 * progress);
   const sway = Math.sin(spine.tongueActive * 32) * 0.22;
-  const dir = head.angle + sway;
+  const dir = frame.angle + sway;
 
-  const startX = head.x + Math.cos(head.angle) * head.radius * 1.15;
-  const startY = head.y + Math.sin(head.angle) * head.radius * 1.15;
+  const startX = frame.baseX + Math.cos(frame.angle) * (frame.headLen * 0.98);
+  const startY = frame.baseY + Math.sin(frame.angle) * (frame.headLen * 0.98);
   const forkBaseX = startX + Math.cos(dir) * length * 0.72;
   const forkBaseY = startY + Math.sin(dir) * length * 0.72;
   const tipL = {
@@ -454,7 +642,7 @@ function drawTongue(ctx: CanvasRenderingContext2D, spine: SnakeSpine, isUpsideDo
 
   ctx.save();
   ctx.strokeStyle = isUpsideDown ? '#E97C94' : '#D95D76';
-  ctx.lineWidth = Math.max(1.2, spine.baseRadius * 0.11);
+  ctx.lineWidth = Math.max(1.1, spine.baseRadius * 0.1);
   ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.moveTo(startX, startY);
@@ -555,168 +743,498 @@ function renderHeadDetails(
   phenotype: SnakePhenotype,
   debugStage: SkinDebugStage
 ): void {
-  const snout = spine.points[0];
-  const head = spine.points[1];
-  if (!snout || !head) return;
+  const frame = getHeadFrame(spine);
+  if (!frame) return;
 
   const { palette, isUpsideDown, patternRule } = phenotype;
-  const r = head.radius;
-  const snoutDist = spine.segmentLength;
+  const { baseX, baseY, angle, maxHalfW, headLen } = frame;
+  const xForS = (s: number) => s * headLen;
+  const wForS = (s: number) => sampleHeadHalfWidth(s) * maxHalfW;
+  const contour = buildLocalHeadContour(maxHalfW, headLen);
+  const bodyOpacity = debugStage === 'final' ? (palette.bodyOpacity ?? 1) : 1;
+  const isTranslucent = bodyOpacity < 0.99;
+
+  const eyeS = 0.58;
+  const eyeSocketW = wForS(eyeS);
+  const eyeX = xForS(eyeS);
 
   ctx.save();
-  ctx.translate(head.x, head.y);
-  ctx.rotate(head.angle);
+  ctx.translate(baseX, baseY);
+  ctx.rotate(angle);
 
-  if (isUpsideDown && debugStage === 'final') {
-    // Underside chin groove extending forward from skull pivot toward snout tip
-    ctx.strokeStyle = palette.outline;
-    ctx.globalAlpha = 0.35;
-    ctx.lineWidth = Math.max(1, r * 0.08);
-    ctx.beginPath();
-    ctx.moveTo(snoutDist + snout.radius * 0.35, 0);
-    ctx.lineTo(-r * 0.45, 0);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-
-    // Eyes peeking out along wide skull jaw cheeks
-    for (const side of [-1, 1]) {
-      ctx.fillStyle = palette.eyeIris;
-      ctx.beginPath();
-      ctx.ellipse(r * 0.2, side * r * 0.84, r * 0.21, r * 0.13, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = palette.eyePupil;
-      ctx.beginPath();
-      ctx.arc(r * 0.22, side * r * 0.84, r * 0.085, 0, Math.PI * 2);
-      ctx.fill();
+  if (debugStage === 'final') {
+    // 1. Sculpted V3 Ball Python rigid skull base + clipped morph head patterns
+    ctx.save();
+    traceSmoothClosedLoop(ctx, contour);
+    if (isTranslucent) {
+      ctx.globalAlpha = Math.max(0.45, bodyOpacity);
     }
-  } else {
-    // Only draw morph headstamps in 'final' coloration mode so debug stages show the pure UV field
-    if (debugStage === 'final') {
-      if (patternRule.motif === 'dorsal_stripe') {
-        // Iconic Clown dark skull cap / headstamp
-        ctx.fillStyle = palette.patternPrimary;
-        ctx.globalAlpha = 0.88;
-        ctx.beginPath();
-        ctx.ellipse(-r * 0.04, 0, r * 0.68, r * 0.48, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = palette.patternSecondary;
-        ctx.globalAlpha = 0.5;
-        ctx.beginPath();
-        ctx.ellipse(-r * 0.08, 0, r * 0.26, r * 0.16, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-      } else if (patternRule.motif === 'banded' && !palette.isLeucistic) {
-        // Authentic Enchi head: heavily blushed luminous golden crown + brighter yellow eye stripes
-        ctx.fillStyle = palette.patternPrimary;
-        ctx.globalAlpha = 0.5;
-        ctx.beginPath();
-        ctx.moveTo(r * 0.48, 0);
-        ctx.quadraticCurveTo(r * 0.04, r * 0.48, -r * 0.52, r * 0.36);
-        ctx.lineTo(-r * 0.34, 0);
-        ctx.lineTo(-r * 0.52, -r * 0.36);
-        ctx.quadraticCurveTo(r * 0.04, -r * 0.48, r * 0.48, 0);
-        ctx.closePath();
-        ctx.fill();
 
-        ctx.fillStyle = palette.headBlush;
-        ctx.globalAlpha = 0.86;
-        ctx.beginPath();
-        ctx.ellipse(-r * 0.06, 0, r * 0.44, r * 0.3, 0, 0, Math.PI * 2);
-        ctx.fill();
+    if (isUpsideDown) {
+      // Spider Dinnerbone upside-down ventral chin shields (feathered smoothly into neck belly)
+      const chinFade = ctx.createLinearGradient(xForS(-0.05), 0, xForS(0.08), 0);
+      chinFade.addColorStop(0, colorWithAlpha(palette.belly, 0));
+      chinFade.addColorStop(1, colorWithAlpha(palette.belly, 1));
+      ctx.fillStyle = chinFade;
+      ctx.fill();
+      ctx.clip();
 
-        ctx.strokeStyle = palette.patternSecondary;
-        ctx.globalAlpha = 0.92;
-        ctx.lineWidth = Math.max(1.5, r * 0.16);
-        ctx.lineCap = 'round';
-        for (const side of [-1, 1]) {
-          ctx.beginPath();
-          ctx.moveTo(r * 0.14, side * r * 0.52);
-          ctx.lineTo(-r * 0.54, side * r * 0.58);
-          ctx.stroke();
-        }
-        ctx.globalAlpha = 1;
-      } else if (
-        (patternRule.motif === 'alien_heads' ||
-          patternRule.motif === 'keyholes' ||
-          patternRule.motif === 'inkblot' ||
-          patternRule.motif === 'lines') &&
-        !palette.isLeucistic
-      ) {
-        // Classic Ball Python crown arrow + post-ocular eyestripes (blushed for Pastel/Fire)
-        ctx.fillStyle = patternRule.weight === 'blushed' ? palette.headBlush : palette.patternPrimary;
-        ctx.globalAlpha = patternRule.weight === 'blushed' ? 0.72 : 0.6;
-        ctx.beginPath();
-        ctx.moveTo(r * 0.48, 0);
-        ctx.quadraticCurveTo(r * 0.04, r * 0.46, -r * 0.52, r * 0.34);
-        ctx.lineTo(-r * 0.34, 0);
-        ctx.lineTo(-r * 0.52, -r * 0.34);
-        ctx.quadraticCurveTo(r * 0.04, -r * 0.46, r * 0.48, 0);
-        ctx.closePath();
-        ctx.fill();
+      ctx.strokeStyle = palette.outline;
+      ctx.globalAlpha = 0.36;
+      ctx.lineWidth = Math.max(0.9, maxHalfW * 0.08);
+      ctx.beginPath();
+      ctx.moveTo(xForS(0.92), 0);
+      ctx.lineTo(xForS(0.1), 0);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    } else {
+      // Feather the rear neck overlap (s = -0.05..0.06) into the UV-warped neck skin underneath
+      // so body patterns transition seamlessly into the skull with zero hard collar seam.
+      const baseColor = palette.isLeucistic ? '#F8F9FB' : palette.base;
+      const rearFade = ctx.createLinearGradient(xForS(-0.05), 0, xForS(0.06), 0);
+      rearFade.addColorStop(0, colorWithAlpha(baseColor, 0));
+      rearFade.addColorStop(1, colorWithAlpha(baseColor, 1));
+      ctx.fillStyle = rearFade;
+      ctx.fill();
+      ctx.clip();
 
-        ctx.strokeStyle = palette.patternSecondary;
-        ctx.globalAlpha = 0.58;
-        ctx.lineWidth = Math.max(1.1, r * 0.11);
-        ctx.lineCap = 'round';
-        for (const side of [-1, 1]) {
-          ctx.beginPath();
-          ctx.moveTo(r * 0.1, side * r * 0.52);
-          ctx.lineTo(-r * 0.5, side * r * 0.56);
-          ctx.stroke();
-        }
-        ctx.globalAlpha = 1;
-      } else if (patternRule.motif === 'milk_bands' && !palette.isLeucistic) {
-        // Milk Band sleek jet-black snout cap with cream collar
-        ctx.fillStyle = palette.patternPrimary;
-        ctx.globalAlpha = 0.85;
-        ctx.beginPath();
-        ctx.ellipse(r * 0.14, 0, r * 0.6, r * 0.46, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-      } else if (patternRule.motif !== 'cobblestone' && patternRule.motif !== 'magma_cracks' && patternRule.motif !== 'ripples') {
-        ctx.fillStyle = palette.headBlush;
-        ctx.globalAlpha = 0.6;
-        ctx.beginPath();
-        ctx.ellipse(-r * 0.06, 0, r * 0.52, r * 0.36, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
+      // Subtle lateral cheek shading across the opaque skull (s >= 0.05)
+      if (!palette.isLeucistic) {
+        const cheekShade = ctx.createLinearGradient(0, -maxHalfW, 0, maxHalfW);
+        cheekShade.addColorStop(0, colorWithAlpha(palette.outline, 0.52));
+        cheekShade.addColorStop(0.22, colorWithAlpha(palette.base, 0));
+        cheekShade.addColorStop(0.5, colorWithAlpha(palette.headBlush, 0.32));
+        cheekShade.addColorStop(0.78, colorWithAlpha(palette.base, 0));
+        cheekShade.addColorStop(1, colorWithAlpha(palette.outline, 0.52));
+        ctx.fillStyle = cheekShade;
+        ctx.fillRect(xForS(0.04), -maxHalfW * 1.2, headLen * 1.1, maxHalfW * 2.4);
       }
-    }
 
-    // Snout nostrils
+      if (palette.isLeucistic) {
+        const belGrad = ctx.createRadialGradient(
+          xForS(0.32),
+          -maxHalfW * 0.18,
+          maxHalfW * 0.1,
+          xForS(0.35),
+          0,
+          headLen * 0.68
+        );
+        belGrad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+        belGrad.addColorStop(0.75, 'rgba(235, 238, 244, 0.35)');
+        belGrad.addColorStop(1, 'rgba(182, 192, 206, 0.45)');
+        ctx.fillStyle = belGrad;
+        ctx.fillRect(xForS(0.04), -maxHalfW * 1.2, headLen * 1.1, maxHalfW * 2.4);
+      } else {
+        const motif = patternRule.motif;
+        const isClown = motif === 'dorsal_stripe' || motif === 'tri_stripe';
+        const isBlushed = patternRule.weight === 'blushed';
+        const isDenim =
+          phenotype.skinSpec?.contributions.some((c) => c.field === 'denim_twill') ?? false;
+
+        if (motif === 'bismuth') {
+          // Iridescent metallic hopper-crystal skull (NO yellow face stripes!)
+          const metalGrad = ctx.createLinearGradient(xForS(-0.02), 0, xForS(0.22), 0);
+          metalGrad.addColorStop(0, colorWithAlpha(palette.patternPrimary, 0));
+          metalGrad.addColorStop(1, colorWithAlpha(palette.patternPrimary, 0.86));
+          ctx.fillStyle = metalGrad;
+          ctx.fillRect(-headLen * 0.06, -maxHalfW * 1.2, headLen * 1.2, maxHalfW * 2.4);
+
+          const iridGrad = ctx.createLinearGradient(xForS(0.08), -maxHalfW * 0.8, xForS(0.88), maxHalfW * 0.8);
+          iridGrad.addColorStop(0, '#2DE2E6');
+          iridGrad.addColorStop(0.36, '#D946EF');
+          iridGrad.addColorStop(0.68, '#4EE69E');
+          iridGrad.addColorStop(1, '#38BDF8');
+
+          // Stepped hopper-crystal crown chevron & inner geometric frame
+          ctx.strokeStyle = iridGrad;
+          ctx.globalAlpha = 0.82;
+          ctx.lineWidth = Math.max(1.1, maxHalfW * 0.14);
+          ctx.lineJoin = 'miter';
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.12), -maxHalfW * 0.56);
+          ctx.lineTo(xForS(0.46), -maxHalfW * 0.56);
+          ctx.lineTo(xForS(0.76), 0);
+          ctx.lineTo(xForS(0.46), maxHalfW * 0.56);
+          ctx.lineTo(xForS(0.12), maxHalfW * 0.56);
+          ctx.stroke();
+
+          ctx.lineWidth = Math.max(0.85, maxHalfW * 0.08);
+          ctx.globalAlpha = 0.58;
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.22), -maxHalfW * 0.28);
+          ctx.lineTo(xForS(0.42), -maxHalfW * 0.28);
+          ctx.lineTo(xForS(0.58), 0);
+          ctx.lineTo(xForS(0.42), maxHalfW * 0.28);
+          ctx.lineTo(xForS(0.22), maxHalfW * 0.28);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        } else if (motif === 'facets') {
+          // Crystalline faceted gem skull (Amethyst, Ruby, Sapphire, Emerald, Obsidian, Diamond, Frost, etc.)
+          const facetSide = ctx.createLinearGradient(0, -maxHalfW, 0, maxHalfW);
+          facetSide.addColorStop(0, colorWithAlpha(palette.patternPrimary, 0.58));
+          facetSide.addColorStop(0.35, colorWithAlpha(palette.base, 0));
+          facetSide.addColorStop(0.65, colorWithAlpha(palette.base, 0));
+          facetSide.addColorStop(1, colorWithAlpha(palette.patternPrimary, 0.58));
+          ctx.fillStyle = facetSide;
+          ctx.fillRect(xForS(0.02), -maxHalfW * 1.2, headLen * 1.1, maxHalfW * 2.4);
+
+          // Central diamond table facet + specular ridge lines
+          ctx.fillStyle = colorWithAlpha(palette.headBlush, 0.42);
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.14), 0);
+          ctx.lineTo(xForS(0.36), -maxHalfW * 0.46);
+          ctx.lineTo(xForS(0.72), 0);
+          ctx.lineTo(xForS(0.36), maxHalfW * 0.46);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.strokeStyle = colorWithAlpha(palette.patternSecondary, 0.62);
+          ctx.lineWidth = Math.max(0.8, maxHalfW * 0.075);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.36), -maxHalfW * 0.46);
+          ctx.lineTo(xForS(0.36), maxHalfW * 0.46);
+          ctx.moveTo(xForS(0.72), 0);
+          ctx.lineTo(xForS(0.92), 0);
+          ctx.stroke();
+        } else if (motif === 'veins') {
+          // Mineral / metallic veined skull (Marble, Gold, Copper, Iron, Steel, Jade, Wood, Air, Ash, etc.)
+          const baseTint = ctx.createLinearGradient(xForS(-0.02), 0, xForS(0.18), 0);
+          baseTint.addColorStop(0, colorWithAlpha(palette.patternPrimary, 0));
+          baseTint.addColorStop(1, colorWithAlpha(palette.patternPrimary, 0.24));
+          ctx.fillStyle = baseTint;
+          ctx.fillRect(-headLen * 0.04, -maxHalfW * 1.2, headLen * 1.15, maxHalfW * 2.4);
+
+          ctx.strokeStyle = colorWithAlpha(palette.patternPrimary, 0.68);
+          ctx.lineWidth = Math.max(0.85, maxHalfW * 0.09);
+          ctx.lineCap = 'round';
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(xForS(0.06), side * maxHalfW * 0.36);
+            ctx.quadraticCurveTo(xForS(0.34), side * maxHalfW * 0.54, xForS(0.62), side * maxHalfW * 0.22);
+            ctx.quadraticCurveTo(xForS(0.76), side * maxHalfW * 0.14, xForS(0.88), side * maxHalfW * 0.24);
+            ctx.stroke();
+          }
+          ctx.strokeStyle = colorWithAlpha(palette.patternSecondary, 0.42);
+          ctx.lineWidth = Math.max(0.65, maxHalfW * 0.055);
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.18), 0);
+          ctx.quadraticCurveTo(xForS(0.45), -maxHalfW * 0.12, xForS(0.78), 0);
+          ctx.stroke();
+        } else if (motif === 'strata') {
+          // Banded mineral strata skull (Malachite, Agate, Sandstone, Terracotta, Earth, Sand)
+          const strataGrad = ctx.createLinearGradient(xForS(0.02), 0, xForS(0.95), 0);
+          strataGrad.addColorStop(0, colorWithAlpha(palette.patternPrimary, 0));
+          strataGrad.addColorStop(0.24, colorWithAlpha(palette.patternPrimary, 0.62));
+          strataGrad.addColorStop(0.48, colorWithAlpha(palette.patternSecondary, 0.45));
+          strataGrad.addColorStop(0.74, colorWithAlpha(palette.patternPrimary, 0.56));
+          strataGrad.addColorStop(1, colorWithAlpha(palette.headBlush, 0.35));
+          ctx.fillStyle = strataGrad;
+          ctx.fillRect(xForS(0.02), -maxHalfW * 1.2, headLen * 1.1, maxHalfW * 2.4);
+
+          ctx.strokeStyle = colorWithAlpha(palette.patternPrimary, 0.65);
+          ctx.lineWidth = Math.max(0.9, maxHalfW * 0.1);
+          for (const sRing of [0.24, 0.46, 0.68]) {
+            ctx.beginPath();
+            ctx.ellipse(xForS(sRing), 0, headLen * 0.12, wForS(sRing) * 0.72, 0, -Math.PI * 0.45, Math.PI * 0.45);
+            ctx.stroke();
+          }
+        } else if (motif === 'magma_cracks') {
+          // Volcanic basalt skull with glowing molten brow fissures
+          ctx.strokeStyle = colorWithAlpha(palette.patternPrimary, 0.88);
+          ctx.lineWidth = Math.max(1.0, maxHalfW * 0.13);
+          ctx.lineCap = 'round';
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(xForS(0.08), side * maxHalfW * 0.45);
+            ctx.lineTo(xForS(0.32), side * maxHalfW * 0.62);
+            ctx.lineTo(xForS(0.56), side * maxHalfW * 0.34);
+            ctx.lineTo(xForS(0.84), side * maxHalfW * 0.2);
+            ctx.stroke();
+          }
+          ctx.strokeStyle = colorWithAlpha(palette.headBlush, 0.62);
+          ctx.lineWidth = Math.max(0.7, maxHalfW * 0.06);
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.2), 0);
+          ctx.lineTo(xForS(0.52), 0);
+          ctx.lineTo(xForS(0.78), 0);
+          ctx.stroke();
+        } else if (motif === 'ripples') {
+          // Fluid / caustic water & amber skull
+          ctx.strokeStyle = colorWithAlpha(palette.patternSecondary, 0.56);
+          ctx.lineWidth = Math.max(0.85, maxHalfW * 0.09);
+          ctx.lineCap = 'round';
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(xForS(0.1), side * maxHalfW * 0.42);
+            ctx.quadraticCurveTo(xForS(0.42), side * maxHalfW * 0.68, xForS(0.78), side * maxHalfW * 0.28);
+            ctx.stroke();
+          }
+          ctx.fillStyle = colorWithAlpha(palette.headBlush, 0.32);
+          ctx.beginPath();
+          ctx.ellipse(xForS(0.35), 0, headLen * 0.18, maxHalfW * 0.36, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (motif === 'cobblestone') {
+          // Stone-plate skull with clean dark mortar seams
+          ctx.strokeStyle = colorWithAlpha(palette.patternPrimary, 0.58);
+          ctx.lineWidth = Math.max(0.9, maxHalfW * 0.09);
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.32), -maxHalfW * 0.9);
+          ctx.lineTo(xForS(0.32), maxHalfW * 0.9);
+          ctx.moveTo(xForS(0.62), -wForS(0.62) * 0.9);
+          ctx.lineTo(xForS(0.62), wForS(0.62) * 0.9);
+          ctx.moveTo(xForS(0.08), 0);
+          ctx.lineTo(xForS(0.62), 0);
+          ctx.stroke();
+        } else if (motif === 'milk_bands') {
+          // Tricolor Milk Snake head: cream nuchal collar + bold jet-black snout & crown cap
+          if (palette.accentColor) {
+            const napeGrad = ctx.createLinearGradient(xForS(-0.02), 0, xForS(0.14), 0);
+            napeGrad.addColorStop(0, colorWithAlpha(palette.accentColor, 0.72));
+            napeGrad.addColorStop(1, colorWithAlpha(palette.accentColor, 0));
+            ctx.fillStyle = napeGrad;
+            ctx.fillRect(-headLen * 0.04, -maxHalfW * 1.2, headLen * 0.24, maxHalfW * 2.4);
+          }
+          const capGrad = ctx.createLinearGradient(xForS(0.24), 0, xForS(0.34), 0);
+          capGrad.addColorStop(0, colorWithAlpha(palette.patternPrimary, 0));
+          capGrad.addColorStop(1, colorWithAlpha(palette.patternPrimary, 0.94));
+          ctx.fillStyle = capGrad;
+          ctx.fillRect(xForS(0.22), -maxHalfW * 1.2, headLen * 0.85, maxHalfW * 2.4);
+        } else if (motif === 'inkblot') {
+          // Rich dark melanistic skull (Black Pastel, Cinnamon, GHI, 8-Ball) with subtle muted cheek blush
+          const darkGrad = ctx.createLinearGradient(xForS(-0.02), 0, xForS(0.18), 0);
+          darkGrad.addColorStop(0, colorWithAlpha(palette.patternPrimary, 0));
+          darkGrad.addColorStop(1, colorWithAlpha(palette.patternPrimary, 0.84));
+          ctx.fillStyle = darkGrad;
+          ctx.fillRect(-headLen * 0.06, -maxHalfW * 1.2, headLen * 1.2, maxHalfW * 2.4);
+
+          ctx.fillStyle = colorWithAlpha(palette.headBlush, 0.36);
+          ctx.beginPath();
+          ctx.ellipse(xForS(0.28), 0, headLen * 0.16, maxHalfW * 0.38, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (motif === 'webbing') {
+          // Spider reduced headstamp: clean light cheeks + thin dark crown webbing
+          ctx.strokeStyle = colorWithAlpha(palette.patternPrimary, 0.78);
+          ctx.lineWidth = Math.max(0.9, maxHalfW * 0.11);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.08), 0);
+          ctx.quadraticCurveTo(xForS(0.36), -maxHalfW * 0.38, eyeX, -eyeSocketW * 0.42);
+          ctx.moveTo(xForS(0.08), 0);
+          ctx.quadraticCurveTo(xForS(0.36), maxHalfW * 0.38, eyeX, eyeSocketW * 0.42);
+          ctx.moveTo(xForS(0.22), 0);
+          ctx.lineTo(xForS(0.82), 0);
+          ctx.stroke();
+        } else if (isDenim) {
+          // The Jean Pool Denim mascot: indigo skull with golden-copper jeans top-stitching along cheeks
+          const stitchColor = palette.accentColor ?? '#E8A849';
+          ctx.save();
+          ctx.strokeStyle = colorWithAlpha(stitchColor, 0.85);
+          ctx.lineWidth = Math.max(0.9, maxHalfW * 0.1);
+          ctx.setLineDash([Math.max(2, maxHalfW * 0.24), Math.max(1.5, maxHalfW * 0.18)]);
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(xForS(0.06), side * maxHalfW * 0.62);
+            ctx.quadraticCurveTo(xForS(0.4), side * maxHalfW * 0.72, xForS(0.84), side * wForS(0.84) * 0.48);
+            ctx.stroke();
+          }
+          ctx.restore();
+        } else {
+          // Classic & Real-World Ball Python head patterning:
+          // Feathered dark lateral skull base frame + luminous Neck -> Cheek -> Eye -> Nose V-stripes + crown spearhead
+          const frameAlpha = isBlushed ? 0.48 : 0.82;
+          const frameGrad = ctx.createLinearGradient(xForS(-0.02), 0, xForS(0.18), 0);
+          frameGrad.addColorStop(0, colorWithAlpha(palette.patternPrimary, 0));
+          frameGrad.addColorStop(1, colorWithAlpha(palette.patternPrimary, frameAlpha));
+          ctx.fillStyle = frameGrad;
+          ctx.globalAlpha = 1;
+          ctx.fillRect(-headLen * 0.06, -maxHalfW * 1.2, headLen * 1.2, maxHalfW * 2.4);
+
+          // Luminous neck -> cheek -> eye -> nose V-stripes (feathered smoothly from neck base)
+          const stripeColor =
+            motif === 'banded'
+              ? palette.patternSecondary
+              : palette.patternSecondary || palette.base;
+          const stripeAlpha = isClown ? 0.62 : 0.9;
+          const stripeGrad = ctx.createLinearGradient(xForS(-0.02), 0, xForS(0.16), 0);
+          stripeGrad.addColorStop(0, colorWithAlpha(stripeColor, 0));
+          stripeGrad.addColorStop(1, colorWithAlpha(stripeColor, stripeAlpha));
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          for (const side of [-1, 1]) {
+            ctx.strokeStyle = stripeGrad;
+            ctx.globalAlpha = 1;
+            ctx.lineWidth = maxHalfW * (isClown ? 0.15 : 0.23);
+            ctx.beginPath();
+            ctx.moveTo(xForS(-0.02), side * wForS(0) * 0.72);
+            ctx.bezierCurveTo(
+              xForS(0.08),
+              side * maxHalfW * 0.86,
+              xForS(0.36),
+              side * maxHalfW * 0.85,
+              eyeX,
+              side * eyeSocketW * 0.78
+            );
+            ctx.quadraticCurveTo(
+              xForS(0.76),
+              side * wForS(0.76) * 0.62,
+              xForS(0.91),
+              side * wForS(0.91) * 0.34
+            );
+            ctx.stroke();
+
+            // Subtle warm labial lip highlight along snout outer rim
+            ctx.strokeStyle = palette.base;
+            ctx.globalAlpha = 0.5;
+            ctx.lineWidth = maxHalfW * 0.1;
+            ctx.beginPath();
+            ctx.moveTo(xForS(0.66), side * wForS(0.66) * 0.94);
+            ctx.quadraticCurveTo(
+              xForS(0.83),
+              side * wForS(0.83) * 0.94,
+              xForS(0.94),
+              side * wForS(0.94) * 0.74
+            );
+            ctx.stroke();
+          }
+
+          // Central dark crown spearhead tapering down the snout bridge between nostrils
+          ctx.fillStyle = isBlushed ? palette.headBlush : palette.patternPrimary;
+          ctx.globalAlpha = isBlushed ? 0.84 : 0.92;
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.06), 0);
+          ctx.bezierCurveTo(
+            xForS(0.16),
+            -maxHalfW * 0.64,
+            xForS(0.42),
+            -maxHalfW * 0.62,
+            eyeX,
+            -eyeSocketW * 0.56
+          );
+          ctx.quadraticCurveTo(xForS(0.76), -wForS(0.76) * 0.36, xForS(0.89), 0);
+          ctx.quadraticCurveTo(xForS(0.76), wForS(0.76) * 0.36, eyeX, eyeSocketW * 0.56);
+          ctx.bezierCurveTo(
+            xForS(0.42),
+            maxHalfW * 0.62,
+            xForS(0.16),
+            maxHalfW * 0.64,
+            xForS(0.06),
+            0
+          );
+          ctx.closePath();
+          ctx.fill();
+
+          // Central parietal crown blushing highlight
+          ctx.fillStyle = palette.headBlush;
+          ctx.globalAlpha = isBlushed ? 0.62 : isClown ? 0.22 : 0.44;
+          ctx.beginPath();
+          ctx.ellipse(xForS(0.28), 0, headLen * 0.16, maxHalfW * 0.38, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Dark rostral tip accent
+          ctx.fillStyle = palette.patternPrimary;
+          ctx.globalAlpha = isBlushed ? 0.42 : 0.74;
+          ctx.beginPath();
+          ctx.ellipse(xForS(0.95), 0, headLen * 0.055, wForS(0.92) * 0.44, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      // Labial heat pits along the puppy-snout rim
+      ctx.fillStyle = palette.isLeucistic ? 'rgba(140, 152, 168, 0.45)' : palette.outline;
+      ctx.globalAlpha = 0.52;
+      for (const ps of [0.74, 0.8, 0.86, 0.915]) {
+        const px = xForS(ps);
+        const pw = wForS(ps);
+        const pr = maxHalfW * (ps > 0.88 ? 0.042 : 0.048);
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.ellipse(px, side * (pw - pr * 1.08), pr * 1.15, pr * 0.72, side * 0.35, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Dorsal-facing nostrils near the rounded rostral tip
+      const nosX = xForS(0.865);
+      const nosY = wForS(0.865) * 0.46;
+      const nosR = Math.max(0.85, maxHalfW * 0.068);
+      ctx.fillStyle = palette.isLeucistic ? '#8C96A4' : palette.outline;
+      ctx.globalAlpha = 0.8;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(nosX, side * nosY, nosR * 1.1, nosR * 0.78, side * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Soft dorsal skull sheen
+      const sheen = ctx.createRadialGradient(
+        xForS(0.32),
+        -maxHalfW * 0.14,
+        maxHalfW * 0.05,
+        xForS(0.36),
+        0,
+        headLen * 0.45
+      );
+      sheen.addColorStop(0, 'rgba(255, 250, 236, 0.18)');
+      sheen.addColorStop(1, 'rgba(255, 250, 236, 0)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(-headLen * 0.15, -maxHalfW * 1.2, headLen * 1.25, maxHalfW * 2.4);
+    }
+    ctx.restore(); // end skull clip
+
+    // 2. Crisp open-back anatomical skull outline (cheek -> snout -> cheek, NO line across neck)
+    ctx.save();
+    if (isTranslucent) ctx.globalAlpha = Math.max(0.45, bodyOpacity * 0.85);
+    traceOpenHeadOutline(ctx, maxHalfW, headLen);
+    ctx.strokeStyle = palette.outline;
+    ctx.lineWidth = Math.max(1.1, maxHalfW * 0.095);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 3. V3 ("Natural-Cute") expressive tucked eyes kissing the orbital rim
+  const eyeY = eyeSocketW * (isUpsideDown ? 0.94 : 0.88);
+  const rx = Math.max(1.6, maxHalfW * (isUpsideDown ? 0.19 : 0.22));
+  const ry = Math.max(1.3, maxHalfW * (isUpsideDown ? 0.13 : 0.165));
+
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(eyeX, side * eyeY);
+    ctx.rotate(side * -0.14);
+
+    // Subtle dark recessed orbital rim
     ctx.fillStyle = palette.outline;
-    ctx.globalAlpha = 0.55;
-    const nostrilX = snoutDist + snout.radius * 0.65;
-    const nostrilY = snout.radius * 0.3;
-    const nostrilR = Math.max(0.95, snout.radius * 0.1);
+    ctx.globalAlpha = 0.85;
     ctx.beginPath();
-    ctx.arc(nostrilX, -nostrilY, nostrilR, 0, Math.PI * 2);
-    ctx.arc(nostrilX, nostrilY, nostrilR, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, rx * 1.14, ry * 1.14, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.globalAlpha = 1;
 
-    // Expressive glossy eyes positioned on the cranium behind the snout
-    for (const side of [-1, 1]) {
-      const ex = r * 0.22;
-      const ey = side * r * 0.6;
-      const er = Math.max(2.6, r * 0.23);
+    // Glossy iris dome
+    ctx.fillStyle = palette.eyeIris;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-      ctx.fillStyle = palette.eyeIris;
-      ctx.beginPath();
-      ctx.arc(ex, ey, er, 0, Math.PI * 2);
-      ctx.fill();
+    // Expressive dark pupil
+    ctx.fillStyle = palette.eyePupil;
+    ctx.beginPath();
+    ctx.ellipse(rx * 0.14, side * ry * 0.06, rx * 0.56, ry * 0.58, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-      ctx.fillStyle = palette.eyePupil;
+    if (!isUpsideDown) {
+      // Crisp glossy catchlight
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
       ctx.beginPath();
-      ctx.arc(ex + er * 0.16, ey, er * 0.6, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(ex + er * 0.3, ey - er * 0.24, er * 0.27, 0, Math.PI * 2);
+      ctx.ellipse(rx * 0.3, -ry * 0.24, rx * 0.26, ry * 0.26, 0, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    ctx.restore();
   }
 
   ctx.restore();

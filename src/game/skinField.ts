@@ -1,3 +1,4 @@
+import { getDerivedSnakeAnatomyMetrics } from './snakeAnatomyConfig';
 import type {
   FieldContribution,
   FieldOperation,
@@ -840,8 +841,8 @@ export function combineFieldValues(
 // --- Stage 6: Logically Separate Diamond/Hexagonal Ball Python Scale Relief ---
 
 export function sampleScaleRelief(u: number, v: number): { height: number; shade: number } {
-  // Overlapping ball python dorsal scales (~44 rows along body, ~7.5 across width)
-  const su = u * 44;
+  // Overlapping ball python dorsal scales derived from active anatomy config (~7.5 across width)
+  const su = u * getDerivedSnakeAnatomyMetrics().dorsalScaleRows;
   const sv = (v * 0.5 + 0.5) * 7.5;
   const row = Math.floor(sv);
   const offset = (row % 2) * 0.5;
@@ -896,6 +897,9 @@ export function evaluateSkinPoint(
   seed: number
 ): EvaluatedSkinSample {
   const { params, contributions, customMapId } = spec;
+  const anatomy = getDerivedSnakeAnatomyMetrics();
+  const LONGITUDINAL_DENSITY = anatomy.longitudinalPatternDensity;
+  const effFreq = params.frequency * LONGITUDINAL_DENSITY;
 
   // Stage 3: Transform coordinates (multiscale domain warping + warp contributions)
   const warpAmp = params.warpStrength;
@@ -903,11 +907,11 @@ export function evaluateSkinPoint(
   let wv = v;
   if (warpAmp > 0.001) {
     // Low-frequency macro deformation + high-frequency organic edge irregularity
-    const lowU = fbm2D(u * 5.5, v * 2.0, seed + 1.1, 2) - 0.5;
-    const lowV = fbm2D(u * 5.5 + 13.7, v * 2.0, seed + 5.3, 2) - 0.5;
-    const hiU = valueNoise2D(u * 26.0, v * 8.5, seed + 9.7) - 0.5;
-    const hiV = valueNoise2D(u * 26.0 + 7.1, v * 8.5, seed + 14.3) - 0.5;
-    wu += (lowU * 0.052 + hiU * 0.018) * warpAmp;
+    const lowU = fbm2D(u * 5.5 * LONGITUDINAL_DENSITY, v * 2.0, seed + 1.1, 2) - 0.5;
+    const lowV = fbm2D(u * 5.5 * LONGITUDINAL_DENSITY + 13.7, v * 2.0, seed + 5.3, 2) - 0.5;
+    const hiU = valueNoise2D(u * 26.0 * LONGITUDINAL_DENSITY, v * 8.5, seed + 9.7) - 0.5;
+    const hiV = valueNoise2D(u * 26.0 * LONGITUDINAL_DENSITY + 7.1, v * 8.5, seed + 14.3) - 0.5;
+    wu += ((lowU * 0.052 + hiU * 0.018) * warpAmp) / LONGITUDINAL_DENSITY;
     wv += (lowV * 0.32 + hiV * 0.11) * warpAmp;
   }
 
@@ -920,14 +924,14 @@ export function evaluateSkinPoint(
       c.field === 'custom_map'
         ? sampleGrayscaleMap(customMapId, wu, wv)
         : prim.sample(wu, wv, seed + i * 3.7, {
-            frequency: c.frequency ?? params.frequency,
+            frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
             aspectRatio: c.aspectRatio ?? params.aspectRatio,
             phase: c.phase ?? 0,
             ...(c.params ?? {}),
           });
     const shift = (sampleVal - 0.5) * c.strength;
     const horizBoost = c.params?.horizWarp ?? 0;
-    wu += shift * (0.045 + horizBoost * 0.125);
+    wu += (shift * (0.045 + horizBoost * 0.125)) / LONGITUDINAL_DENSITY;
     wv += shift * (0.28 - horizBoost * 0.12);
   }
 
@@ -936,7 +940,7 @@ export function evaluateSkinPoint(
     wu,
     wv,
     seed,
-    params.frequency,
+    effFreq,
     params.aspectRatio,
     params.symmetry,
     params.eyeCount,
@@ -949,7 +953,9 @@ export function evaluateSkinPoint(
   );
 
   // Non-uniform organic thickness noise `a * N(u, v)` so thinning naturally breaks narrow connections!
-  const erosionNoise = (fbm2D(wu * 22, wv * 6.5, seed + 29.4, 3) - 0.5) * (0.14 + warpAmp * 0.24);
+  const erosionNoise =
+    (fbm2D(wu * 22 * LONGITUDINAL_DENSITY, wv * 6.5, seed + 29.4, 3) - 0.5) *
+    (0.14 + warpAmp * 0.24);
   let rawField = clamp(baseSkel.networkValue + erosionNoise, 0, 1);
 
   // Dorsal spine continuity (Clown dorsal stripe, Pinstripe longitudinal dorsal channel, tail stripe)
@@ -965,19 +971,23 @@ export function evaluateSkinPoint(
       // Pinstripe / Cypress: jaggy broken twin longitudinal dorsal pinstripes flanking a clean lighter center,
       // with delicate lateral Voronoi ridges branching off into irregular flank dashes!
       const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(1, params.dorsalBias * 2.1);
-      const trackWobble = (fbm2D(u * 14, wv * 2.2, seed + 11.4, 2) - 0.5) * 0.14;
+      const trackWobble = (fbm2D(u * 14 * LONGITUDINAL_DENSITY, wv * 2.2, seed + 11.4, 2) - 0.5) * 0.14;
       const railDist = Math.abs(Math.abs(wv + trackWobble) - 0.25);
       // Hairline width narrows as coverage drops (crisp Pinstripe vs slightly fuller Cypress)
       const railHalfW = lerp(0.036, 0.075, clamp(params.coverage * 1.8, 0, 1));
       const pinTrack = 1 - smoothstep(railHalfW * 0.45, railHalfW * 1.35, railDist);
       // Natural irregular stutter breaks along the pinstripes (never ruler-straight rails)
-      const stutter = smoothstep(0.24, 0.52, fbm2D(u * 26, wv > 0 ? 1.7 : 4.3, seed + 47.1, 2));
+      const stutter = smoothstep(
+        0.24,
+        0.52,
+        fbm2D(u * 26 * LONGITUDINAL_DENSITY, wv > 0 ? 1.7 : 4.3, seed + 47.1, 2)
+      );
       const railStrength = pinTrack * lerp(0.58, 0.97, stutter) * smoothstep(0.06, 0.25, params.dorsalBias);
       rawField = clamp(Math.max(rawField * (1 - centerOpen * 0.78), railStrength), 0, 1);
     }
   } else if (params.dorsalBias < -0.01) {
     // Open / beaded dorsal center (classic wild-type beading transitioning to tail stripe)
-    const centerBead = Math.cos(wu * Math.PI * 2 * 10 * params.frequency + seed * 4) * 0.5 + 0.5;
+    const centerBead = Math.cos(wu * Math.PI * 2 * 10 * effFreq + seed * 4) * 0.5 + 0.5;
     const centerStrip = 1 - smoothstep(0.05, 0.18, absV);
     const tailBoost = smoothstep(0.7, 0.86, u);
     const openAmt = centerStrip * (-params.dorsalBias) * lerp(centerBead * 0.65, 0.9, tailBoost);
@@ -1018,7 +1028,7 @@ export function evaluateSkinPoint(
           c.field === 'custom_map'
             ? sampleGrayscaleMap(customMapId, wu, wv)
             : prim.sample(wu, wv, seed + i * 5.3, {
-                frequency: c.frequency ?? params.frequency,
+                frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
                 aspectRatio: c.aspectRatio ?? params.aspectRatio,
                 phase: c.phase ?? 0,
                 ...(c.params ?? {}),
@@ -1045,7 +1055,7 @@ export function evaluateSkinPoint(
         c.field === 'custom_map'
           ? sampleGrayscaleMap(customMapId, wu, wv)
           : prim.sample(wu, wv, seed + i * 5.3, {
-              frequency: c.frequency ?? params.frequency,
+              frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
               aspectRatio: c.aspectRatio ?? params.aspectRatio,
               phase: c.phase ?? 0,
               ...(c.params ?? {}),
@@ -1072,7 +1082,7 @@ export function evaluateSkinPoint(
   if (params.accentBandStrength > 0.05 && contributions.some((c) => c.field === 'transverse_waves')) {
     const c = contributions.find((item) => item.field === 'transverse_waves')!;
     const wave = SKIN_FIELD_PRIMITIVES.transverse_waves.sample(wu, wv, seed, {
-      frequency: c.frequency ?? params.frequency,
+      frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
       phase: c.phase ?? 0,
     });
     const blackRing = smoothstep(0.34, 0.44, wave) * (1 - smoothstep(0.62, 0.72, wave));
@@ -1084,7 +1094,7 @@ export function evaluateSkinPoint(
 
   // For Cobblestone, assign distinct per-paver stone shade index into accentMask + crisp mortar in primaryMask
   if (hasCobblestone) {
-    const uFreq = params.frequency * 16;
+    const uFreq = effFreq * 16;
     const row = Math.floor((wv * 0.5 + 0.5) * 3.0);
     const col = Math.floor(wu * uFreq + (row % 2) * 0.5);
     accentMask = hash2D(col, row, seed + 41.2);
@@ -1093,9 +1103,9 @@ export function evaluateSkinPoint(
   // For Denim Twill (The Jean Pool mascot), overlay crisp golden-copper jeans top-stitching seams
   if (params.accentBandStrength > 0.05 && contributions.some((c) => c.field === 'denim_twill')) {
     const seamLine = Math.exp(-Math.pow((Math.abs(v) - 0.54) / 0.055, 2));
-    const dash = smoothstep(0.15, 0.42, Math.sin(u * 64 * Math.PI * 2));
+    const dash = smoothstep(0.15, 0.42, Math.sin(u * anatomy.denimDashFrequencyU * Math.PI * 2));
     // Subtle curved pocket-arc stitch accents repeating down the flanks
-    const pocketU = ((u * 5.2 + 0.35) % 1) - 0.5;
+    const pocketU = ((u * anatomy.denimPocketFrequencyU + 0.35) % 1) - 0.5;
     const pocketArc = Math.exp(-Math.pow((Math.abs(v) - (0.28 - pocketU * pocketU * 0.85)) / 0.05, 2));
     const pocketWindow = smoothstep(0.36, 0.26, Math.abs(pocketU));
     const stitch = clamp(Math.max(seamLine * dash, pocketArc * pocketWindow * dash * 0.9), 0, 1);
@@ -1104,14 +1114,14 @@ export function evaluateSkinPoint(
 
   // Banana / speckle flecking
   if (params.speckleAmount > 0.02) {
-    const sp = valueNoise2D(u * 48, v * 16, seed + 61.3);
+    const sp = valueNoise2D(u * anatomy.speckleFrequencyU, v * 16, seed + 61.3);
     const fleck = smoothstep(0.86 - params.speckleAmount * 0.14, 0.93, sp) * params.speckleAmount;
     primaryMask = clamp(Math.max(primaryMask, fleck * 0.82), 0, 1);
   }
 
   // Secondary interior blush & rising golden lower-flank flaming
   const flankRise = smoothstep(0.45, 0.96, Math.abs(v));
-  const flameNoise = fbm2D(u * 14, v * 3.5, seed + 19.2, 2);
+  const flameNoise = fbm2D(u * anatomy.flameNoiseFrequencyU, v * 3.5, seed + 19.2, 2);
   const flankFlameMask = flankRise * smoothstep(0.28, 0.78, flameNoise) * params.flankFlame;
   const interiorBlush =
     params.blush *
@@ -1128,8 +1138,8 @@ export function evaluateSkinPoint(
     const sideOffset = v >= 0 ? 11.7 : 0;
     // Real Calicos express heavier patchy white from mid-body toward tail
     const posteriorRamp = smoothstep(0.12, 0.54, u);
-    const macroA = fbm2D(u * 4.2, v * 1.8 + sideOffset, seed + 37.9, 3);
-    const macroB = fbm2D(u * 9.4 + 3.1, v * 3.4 - sideOffset * 0.5, seed + 71.3, 2);
+    const macroA = fbm2D(u * 5.2, v * 1.8 + sideOffset, seed + 37.9, 3);
+    const macroB = fbm2D(u * 11.5 + 3.1, v * 3.4 - sideOffset * 0.5, seed + 71.3, 2);
     const macro = macroA * 0.66 + macroB * 0.34;
 
     // Discrete organic patch islands: sparse on solo Calico, large climbing splashes on mixed morph combos
@@ -1143,13 +1153,13 @@ export function evaluateSkinPoint(
     );
 
     // Sample the exact diamond scale grid used by sampleScaleRelief so scales pixelate individually ("scraped scales")
-    const su = u * 44;
+    const su = u * anatomy.dorsalScaleRows;
     const sv = (v * 0.5 + 0.5) * 7.5;
     const scaleRow = Math.floor(sv);
     const scaleOffset = (scaleRow % 2) * 0.5;
     const scaleCol = Math.floor(su + scaleOffset);
     const scaleRand = hash2D(scaleCol, scaleRow, seed + 83.7);
-    const sprayGrain = valueNoise2D(u * 72, v * 26, seed + 109.1);
+    const sprayGrain = valueNoise2D(u * anatomy.calicoSprayGrainU, v * 26, seed + 109.1);
 
     // 1) Soft pale / frosted halo around patchy zones ("lightest version of piebald")
     const paleHalo = smoothstep(0.14, 0.62, patchEnv) * (0.22 + 0.28 * sprayGrain);

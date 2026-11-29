@@ -1,4 +1,5 @@
 import { buildSkinCacheKey, type CachedSkinEntry, globalSkinCache } from './skinCache';
+import { getDerivedSnakeAnatomyMetrics } from './snakeAnatomyConfig';
 import {
   buildSmoothTrailFromPoints,
   getBallPythonRadius,
@@ -359,7 +360,7 @@ interface SpineBBox {
   maxY: number;
 }
 
-function computeVisualSpineBounds(points: SpinePoint[]): SpineBBox {
+function computeVisualSpineBounds(points: SpinePoint[], baseRad = 10): SpineBBox {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -367,8 +368,8 @@ function computeVisualSpineBounds(points: SpinePoint[]): SpineBBox {
 
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
-    // Include outer body outline (+18% margin) plus snout/tail cap reach
-    const pad = i === 0 ? p.radius * 1.45 + 2 : p.radius * 1.2 + 2;
+    // Include outer body outline (+20% margin) plus sculpted V3 head snout reach on node 0
+    const pad = i === 0 ? Math.max(p.radius * 1.45, baseRad * 1.45) + 2 : p.radius * 1.2 + 2;
     if (p.x - pad < minX) minX = p.x - pad;
     if (p.x + pad > maxX) maxX = p.x + pad;
     if (p.y - pad < minY) minY = p.y - pad;
@@ -392,19 +393,28 @@ export function createSeededPreviewSpine(
   seed: number,
   isUpsideDown = false
 ): SnakeSpine {
-  const segCount = 20;
-  const baseRad = clampVal(Math.min(height * 0.098, width * 0.055), 2.8, 11.2);
-  let segLen = clampVal(Math.min(width * 0.029, height * 0.075), 2.0, 7.2);
+  const anatomy = getDerivedSnakeAnatomyMetrics();
+  const segCount = anatomy.config.segmentCount;
+  const targetRatio = anatomy.config.lengthToWidthRatio;
+  let baseRad = clampVal(
+    Math.min(height * anatomy.previewHeightRadiusFactor, width * anatomy.previewWidthRadiusFactor),
+    2.6,
+    anatomy.previewMaxBaseRadius
+  );
+  let segLen = (targetRatio * 2 * baseRad) / Math.max(1, segCount - 1);
 
   const padX = clampVal(width * 0.04, 3, 10);
   const padY = clampVal(height * 0.06, 3, 9);
   const availW = Math.max(8, width - padX * 2);
   const availH = Math.max(6, height - padY * 2);
 
-  // Ensure even a nearly straight snake fits comfortably inside narrow/tiny thumbnails
-  const maxSafeSegLen = Math.max(1.4, (availW - baseRad * 3.0) / (segCount - 1));
+  // If a tiny/narrow thumbnail requires shorter segments, scale BOTH segLen & baseRad together
+  // so every collection card and breeding slot preserves the exact configured body ratio.
+  const maxSafeSegLen = Math.max(1.4, (availW - baseRad * 3.0) / Math.max(1, segCount - 1));
   if (segLen > maxSafeSegLen) {
+    const shrink = maxSafeSegLen / segLen;
     segLen = maxSafeSegLen;
+    baseRad = Math.max(2.2, baseRad * shrink);
   }
 
   const flipX = seededPoseUnit(seed, 1) < 0.5 ? -1 : 1;
@@ -488,7 +498,7 @@ export function createSeededPreviewSpine(
   };
 
   let points = buildCandidatePoints(amp, arch, tilt);
-  let bbox = computeVisualSpineBounds(points);
+  let bbox = computeVisualSpineBounds(points, baseRad);
 
   // Attenuate wave amplitude & tilt if needed so the pose always fits comfortably inside the card
   for (let attempt = 0; attempt < 6; attempt++) {
@@ -499,12 +509,12 @@ export function createSeededPreviewSpine(
     arch *= 0.72;
     tilt *= 0.65;
     points = buildCandidatePoints(amp, arch, tilt);
-    bbox = computeVisualSpineBounds(points);
+    bbox = computeVisualSpineBounds(points, baseRad);
   }
 
   // Enforce exact rigid snout + segment distance/angle constraints
   solveDistanceAndAngleConstraints(points, segLen, 0.46);
-  bbox = computeVisualSpineBounds(points);
+  bbox = computeVisualSpineBounds(points, baseRad);
 
   // Position within available slack so each snake sits naturally without ever clipping edges
   const bboxW = bbox.maxX - bbox.minX;
@@ -534,7 +544,7 @@ export function createSeededPreviewSpine(
   // Sync heading to the natural forward body axis & slitherPhase to the head's current weave offset
   const baseAxisAngle = normalizeAngle((flipX < 0 ? Math.PI : 0) + tilt);
   const headWeaveDelta = normalizeAngle(points[1].angle - baseAxisAngle);
-  const syncedSlitherPhase = Math.asin(clampVal(headWeaveDelta / 0.52, -0.92, 0.92));
+  const syncedSlitherPhase = Math.asin(clampVal(headWeaveDelta / 0.56, -0.92, 0.92));
 
   return {
     points,

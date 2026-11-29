@@ -410,6 +410,8 @@ export interface BreedingOddsEntry {
   synthesisResultLocus?: LocusId | string;
 }
 
+export type SnakeMotionMode = 'slither' | 'rest' | 'periscope';
+
 export interface SpinePoint {
   x: number;
   y: number;
@@ -429,6 +431,24 @@ export interface SnakeSpine {
   tongueTimer: number;
   tongueActive: number;
   wobblePhase: number;
+  /** Active motion behavior ('slither' | 'rest' | 'periscope') */
+  motionMode?: SnakeMotionMode;
+  /** Elapsed time inside the current motion mode (seconds) */
+  motionPhase?: number;
+  /** Smoothly interpolated head/neck lift height in [0, 1] for periscoping shadow & perspective cue */
+  headElevation?: number;
+  /** Anchored shoulder angle for stationary periscoping */
+  anchorAngle?: number;
+  /** Current periscope lateral pan angle relative to anchorAngle (radians) */
+  periscopePan?: number;
+  /** Angular velocity of periscope pan for slight muscular overshoot & stabilization wobble (rad/s) */
+  periscopePanVel?: number;
+  /** Target periscope lateral pan angle relative to anchorAngle (radians) */
+  periscopeTargetPan?: number;
+  /** Remaining duration (seconds) in current periscope look/pause sub-phase */
+  periscopeSubTimer?: number;
+  /** True while holding still during a random periscope pause */
+  periscopeIsPaused?: boolean;
 }
 
 export type ActiveDrawerTab =

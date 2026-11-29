@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { getShopMascotPhenotype, type ShopMascotId } from '../game/mascots';
+import { getSnakeAnatomyConfig } from '../game/snakeAnatomyConfig';
 import { renderProceduralSnake } from '../game/snakeRenderer';
 import { getBallPythonRadius, normalizeAngle } from '../game/spine';
 import type { SnakeSpine, SpinePoint } from '../game/types';
@@ -20,7 +21,7 @@ export function buildPortraitCoilSpine(
   radius: number,
   mirror = false
 ): SnakeSpine {
-  const segCount = 24;
+  const segCount = getSnakeAnatomyConfig().segmentCount;
   const baseRadius = radius * 0.25;
   const rawPts: Array<{ x: number; y: number }> = [];
   const flip = mirror ? -1 : 1;
@@ -76,16 +77,18 @@ export function buildPortraitCoilSpine(
     points[0].y = points[1].y + Math.sin(points[1].angle) * segmentLength;
   }
 
-  // Center the silhouette's exact visual bounding box (including body radii) on (cx, cy)
+  // Center the silhouette's exact visual bounding box (including body radii and V3 head snout reach) on (cx, cy)
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (const p of points) {
-    minX = Math.min(minX, p.x - p.radius);
-    maxX = Math.max(maxX, p.x + p.radius);
-    minY = Math.min(minY, p.y - p.radius);
-    maxY = Math.max(maxY, p.y + p.radius);
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    const pad = i === 0 ? Math.max(p.radius, baseRadius * 1.4) : p.radius;
+    minX = Math.min(minX, p.x - pad);
+    maxX = Math.max(maxX, p.x + pad);
+    minY = Math.min(minY, p.y - pad);
+    maxY = Math.max(maxY, p.y + pad);
   }
   const shiftX = cx - (minX + maxX) * 0.5;
   const shiftY = cy - (minY + maxY) * 0.5;
