@@ -1,5 +1,5 @@
 /**
- * Renders all 12 Steamworks Achievement icons (256×256 unlocked color + locked monochrome PNGs)
+ * Renders all 12 Steamworks Achievement icons (256×256 unlocked color PNGs)
  * directly using Noodle Morphs' real Canvas2D procedural snake renderer inside headless Electron.
  *
  * Usage: node scripts/renderSteamAchievements.cjs [--preview <path>]
@@ -25,7 +25,7 @@ try {
   const bundleJs = path.join(tmpDir, 'bundle.js');
   const entrySource = `
 import { STEAM_ACHIEVEMENTS } from ${JSON.stringify(path.join(projectRoot, 'src/game/achievements.ts'))};
-import { convertCanvasToLockedGrayscale, renderAchievementIcon } from ${JSON.stringify(path.join(projectRoot, 'src/game/achievementIcons.ts'))};
+import { renderAchievementIcon } from ${JSON.stringify(path.join(projectRoot, 'src/game/achievementIcons.ts'))};
 import { getShopMascotPhenotype } from ${JSON.stringify(path.join(projectRoot, 'src/game/mascots.ts'))};
 import { renderProceduralSnake } from ${JSON.stringify(path.join(projectRoot, 'src/game/snakeRenderer.ts'))};
 import { buildPortraitCoilSpine } from ${JSON.stringify(path.join(projectRoot, 'src/components/ShopMascotCanvas.tsx'))};
@@ -61,12 +61,11 @@ function renderMascotBadge(mascot: 'jean_pool' | 'hiss_depot', size: number): HT
 }
 
 (window as unknown as Record<string, unknown>).__renderAll = () => {
-  const results: Array<{ id: string; title: string; unlocked: string; locked: string }> = [];
+  const results: Array<{ id: string; title: string; unlocked: string }> = [];
   const srcCanvas = document.createElement('canvas');
   srcCanvas.width = 256;
   srcCanvas.height = 256;
   const srcCtx = srcCanvas.getContext('2d')!;
-  const lockedCanvas = document.createElement('canvas');
 
   // Build optional preview contact sheet (12 achievements + 2 shop mascots)
   const cols = 4;
@@ -85,12 +84,10 @@ function renderMascotBadge(mascot: 'jean_pool' | 'hiss_depot', size: number): HT
 
   STEAM_ACHIEVEMENTS.forEach((ach, idx) => {
     renderAchievementIcon(srcCtx, ach.id, 256);
-    convertCanvasToLockedGrayscale(srcCanvas, lockedCanvas);
     results.push({
       id: ach.id,
       title: ach.title,
       unlocked: srcCanvas.toDataURL('image/png'),
-      locked: lockedCanvas.toDataURL('image/png'),
     });
 
     const col = idx % cols;
@@ -102,7 +99,7 @@ function renderMascotBadge(mascot: 'jean_pool' | 'hiss_depot', size: number): HT
     sctx.fillText(ach.title, x + cell * 0.5, y + cell + 17);
   });
 
-  // Bottom row: 2 new procedural mascots + 2 locked samples
+  // Bottom row: 2 procedural shop mascots
   const mascots: Array<{ label: string; canvas: HTMLCanvasElement }> = [
     { label: 'Jean Pool Mascot', canvas: renderMascotBadge('jean_pool', 256) },
     { label: 'Hiss Depot Mascot', canvas: renderMascotBadge('hiss_depot', 256) },
@@ -119,15 +116,6 @@ function renderMascotBadge(mascot: 'jean_pool' | 'hiss_depot', size: number): HT
     sctx.fillStyle = '#A6ECE3';
     sctx.fillText(m.label, x + cell * 0.5, y + cell + 17);
   });
-
-  // Also show 1 locked grayscale preview next to mascots
-  renderAchievementIcon(srcCtx, 'ACH_BEL_COMPLEX', 256);
-  convertCanvasToLockedGrayscale(srcCanvas, lockedCanvas);
-  const lx = pad + 2 * (cell + pad);
-  const ly = pad + 3 * (cell + labelH + pad);
-  sctx.drawImage(lockedCanvas, lx, ly, cell, cell);
-  sctx.fillStyle = '#A69A8A';
-  sctx.fillText('Locked Icon Sample', lx + cell * 0.5, ly + cell + 17);
 
   return {
     icons: results,
@@ -178,7 +166,6 @@ app.whenReady().then(async () => {
   };
   for (const item of data.icons) {
     saveDataUrl(path.join(${JSON.stringify(outDir)}, item.id + '.png'), item.unlocked);
-    saveDataUrl(path.join(${JSON.stringify(outDir)}, item.id + '_locked.png'), item.locked);
   }
   const previewPath = ${JSON.stringify(previewOutPath)};
   if (previewPath) {

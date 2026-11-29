@@ -9,9 +9,16 @@ import {
   type RenderSettings,
 } from '../game/renderSettings';
 import { globalSkinCache } from '../game/skinCache';
+import { getDerivedSnakeAnatomyMetrics } from '../game/snakeAnatomyConfig';
 import { renderProceduralSnake } from '../game/snakeRenderer';
-import { createSpine, hitTestSpine, stepSpine } from '../game/spine';
-import type { GamePhase, SnakeEntity, SnakeSpine } from '../game/types';
+import {
+  applySpineGirthScale,
+  computeVigorGirthScale,
+  createSpine,
+  hitTestSpine,
+  stepSpine,
+} from '../game/spine';
+import type { GamePhase, SnakeEntity, SnakeMotionMode, SnakeSpine } from '../game/types';
 import { recordTerrariumFrame } from '../platform/desktopBridge';
 
 import BACKDROP_SRC from '../assets/images/terrarium_floor_backdrop_1795521551353.jpg';
@@ -23,8 +30,10 @@ interface SimSnake {
   targetY: number;
   retargetTimer: number;
   isResting: boolean;
+  motionMode: SnakeMotionMode;
   highlightPulse: number;
   speedBase: number;
+  lastGirthScale: number;
 }
 
 type ParticleKind = 'heart' | 'ripple' | 'mist' | 'mote' | 'sparkle';
@@ -55,9 +64,6 @@ interface TerrariumCanvasProps {
 }
 
 const PARTICLE_POOL_SIZE = 120;
-// Reference 1280×720 snake body proportions (scaled uniformly to every screen via worldScale)
-const SNAKE_REF_SEG_LEN = 12.16;
-const SNAKE_REF_BASE_RAD = 16.0;
 
 export function TerrariumCanvas({
   snakes,
@@ -325,11 +331,30 @@ export function TerrariumCanvas({
       const padYBottom = Math.max(height - bounds.maxY + 24, height * 0.14);
       const behavior = snake.phenotype.behavior;
 
+      // When finishing a cruise, occasionally pause to periscope / look around for a random duration
+      if (sim.motionMode === 'slither') {
+        const periscopeChance =
+          behavior === 'curious_periscoper'
+            ? 0.48
+            : behavior === 'basking_lounger'
+              ? 0.24
+              : 0.3;
+        if (Math.random() < periscopeChance) {
+          sim.motionMode = 'periscope';
+          sim.isResting = false;
+          sim.retargetTimer = 4.5 + Math.random() * 6.5;
+          return;
+        }
+      }
+
+      sim.motionMode = 'slither';
+
       if (behavior === 'basking_lounger' && heatLampRef.current && Math.random() < 0.62) {
         sim.targetX = props.baskingSlate.x + (Math.random() - 0.5) * props.baskingSlate.rx * 0.85;
         sim.targetY = props.baskingSlate.y + (Math.random() - 0.5) * props.baskingSlate.ry * 0.85;
         sim.retargetTimer = 7 + Math.random() * 6;
-        sim.isResting = Math.random() < 0.55;
+        sim.isResting = Math.random() < 0.45;
+        if (sim.isResting) sim.motionMode = 'rest';
         return;
       }
 
@@ -337,14 +362,16 @@ export function TerrariumCanvas({
         sim.targetX = props.shadeHide.x + (Math.random() - 0.5) * 140;
         sim.targetY = props.shadeHide.y + (Math.random() - 0.5) * 90;
         sim.retargetTimer = 6 + Math.random() * 6;
-        sim.isResting = Math.random() < 0.4;
+        sim.isResting = Math.random() < 0.35;
+        if (sim.isResting) sim.motionMode = 'rest';
         return;
       }
 
       sim.targetX = padX + Math.random() * Math.max(80, width - padX * 2);
       sim.targetY = padYTop + Math.random() * Math.max(80, height - padYTop - padYBottom);
-      sim.retargetTimer = 5 + Math.random() * 6;
-      sim.isResting = Math.random() < 0.22;
+      sim.retargetTimer = 5.5 + Math.random() * 6;
+      sim.isResting = Math.random() < 0.18;
+      if (sim.isResting) sim.motionMode = 'rest';
     };
 
     const syncSimSnakes = () => {
@@ -358,23 +385,42 @@ export function TerrariumCanvas({
       }
 
       displayed.forEach((snake, idx) => {
-        if (!simMap.has(snake.id)) {
+        const girthScale = computeVigorGirthScale(
+          snake.phenotype.lineageVigor,
+          snake.currentVigor
+        );
+        const existing = simMap.get(snake.id);
+        if (!existing) {
           const angle = (idx / Math.max(1, displayed.length)) * Math.PI * 2 + 0.4;
           const spawnX = width * 0.5 + Math.cos(angle) * Math.min(220, width * 0.22);
           const spawnY = height * 0.5 + Math.sin(angle) * Math.min(130, height * 0.18);
 
+          const anatomy = getDerivedSnakeAnatomyMetrics();
           const sim: SimSnake = {
             id: snake.id,
-            spine: createSpine(spawnX, spawnY, angle + 1.2, 23, SNAKE_REF_SEG_LEN, SNAKE_REF_BASE_RAD),
+            spine: createSpine(
+              spawnX,
+              spawnY,
+              angle + 1.2,
+              anatomy.config.segmentCount,
+              anatomy.terrariumSegmentLength,
+              anatomy.config.terrariumBaseRadius,
+              girthScale
+            ),
             targetX: spawnX,
             targetY: spawnY,
             retargetTimer: 1.5 + Math.random() * 3,
             isResting: false,
+            motionMode: 'slither',
             highlightPulse: 0,
             speedBase: snake.phenotype.isUpsideDown ? 34 : 42 + (idx % 3) * 5,
+            lastGirthScale: girthScale,
           };
           pickTargetForSnake(snake, sim);
           simMap.set(snake.id, sim);
+        } else if (Math.abs(girthScale - existing.lastGirthScale) > 0.004) {
+          applySpineGirthScale(existing.spine, girthScale);
+          existing.lastGirthScale = girthScale;
         }
       });
     };
@@ -421,6 +467,10 @@ export function TerrariumCanvas({
           sim.highlightPulse = 1;
           sim.spine.tongueActive = 0.42;
           sim.isResting = false;
+          if (sim.motionMode === 'rest') {
+            sim.motionMode = 'periscope';
+            sim.retargetTimer = 4.5 + Math.random() * 3.5;
+          }
           for (let h = 0; h < 5; h++) {
             spawnParticle(
               h % 2 === 0 ? 'heart' : 'sparkle',
@@ -457,14 +507,18 @@ export function TerrariumCanvas({
       for (const snake of displayed) {
         const sim = simMap.get(snake.id);
         if (!sim) continue;
-        if (
-          snake.phenotype.behavior === 'curious_periscoper' ||
-          Math.hypot(sim.spine.points[0].x - pt.x, sim.spine.points[0].y - pt.y) < 280
-        ) {
+        const distToTap = Math.hypot(sim.spine.points[0].x - pt.x, sim.spine.points[0].y - pt.y);
+        if (snake.phenotype.behavior === 'curious_periscoper' || distToTap < 280) {
           sim.targetX = pt.x + (Math.random() - 0.5) * 44;
           sim.targetY = pt.y + (Math.random() - 0.5) * 44;
           sim.isResting = false;
-          sim.retargetTimer = 5.5;
+          if (snake.phenotype.behavior === 'curious_periscoper' && Math.random() < 0.45) {
+            sim.motionMode = 'periscope';
+            sim.retargetTimer = 4.5 + Math.random() * 4.0;
+          } else {
+            sim.motionMode = 'slither';
+            sim.retargetTimer = 5.5;
+          }
         }
       }
 
@@ -853,7 +907,7 @@ export function TerrariumCanvas({
 
           const head = sim.spine.points[0];
           const dist = Math.hypot(sim.targetX - head.x, sim.targetY - head.y);
-          if (sim.retargetTimer <= 0 || dist < 24) {
+          if (sim.retargetTimer <= 0 || (sim.motionMode === 'slither' && dist < 24)) {
             pickTargetForSnake(snake, sim);
           }
 
@@ -864,6 +918,7 @@ export function TerrariumCanvas({
             dt,
             isResting: sim.isResting,
             isUpsideDown: snake.phenotype.isUpsideDown,
+            motionMode: sim.motionMode,
             bounds,
           });
 

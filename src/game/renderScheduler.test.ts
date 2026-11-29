@@ -13,6 +13,7 @@ import {
   scheduleCanvasPaint,
 } from './renderScheduler';
 import { globalSkinCache } from './skinCache';
+import { getSnakeAnatomyConfig } from './snakeAnatomyConfig';
 import { normalizeAngle, stepSpine } from './spine';
 import { computeSpriteSheetLayout } from './spriteSheet';
 
@@ -78,7 +79,7 @@ test('getSharedStaticPreviewSpine caches seeded spines per dimensions, posture, 
   assert.notEqual(s1, sSeed2, 'Different snake seeds should produce unique poses');
   assert.notEqual(s1, sUp, 'Upside-down posture should have its own spine');
   assert.notEqual(s1, sOther, 'Different card dimensions should have their own spine');
-  assert.equal(s1.points.length, 20);
+  assert.equal(s1.points.length, getSnakeAnatomyConfig().segmentCount);
 });
 
 test('createSeededPreviewSpine gives varied pos/rot per seed while staying strictly in-bounds and uncurled', () => {
@@ -98,7 +99,7 @@ test('createSeededPreviewSpine gives varied pos/rot per seed while staying stric
     for (let i = 0; i < 60; i++) {
       const seed = (i + 0.37) / 60;
       const spine = createSeededPreviewSpine(w, h, seed, i % 7 === 0);
-      assert.equal(spine.points.length, 20);
+      assert.equal(spine.points.length, getSnakeAnatomyConfig().segmentCount);
 
       // 1. Strictly inside canvas bounds (including full body radius)
       for (const p of spine.points) {

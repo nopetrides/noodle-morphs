@@ -1,6 +1,7 @@
 import type { AchievementId } from './achievements';
 import { createWildTypeGenotype, evaluatePhenotype } from './genetics';
 import { HISS_DEPOT_MASCOT_PHENOTYPE, JEAN_POOL_MASCOT_PHENOTYPE } from './mascots';
+import { getSnakeAnatomyConfig } from './snakeAnatomyConfig';
 import { renderProceduralSnake } from './snakeRenderer';
 import { getBallPythonRadius, normalizeAngle } from './spine';
 import type { Genotype, SnakePhenotype, SnakeSpine, SpinePoint } from './types';
@@ -19,7 +20,7 @@ function makePhenotype(
 function buildArcSpine(
   rawPts: Array<{ x: number; y: number }>,
   baseRadius: number,
-  segCount = 24
+  segCount = getSnakeAnatomyConfig().segmentCount
 ): SnakeSpine {
   const cum: number[] = [0];
   for (let i = 1; i < rawPts.length; i++) {
@@ -94,17 +95,19 @@ function buildCoilSpine(
       y: cy + Math.sin(theta) * r * 0.92,
     });
   }
-  const spine = buildArcSpine(rawPts, baseRadius, 24);
-  // Center the visual silhouette bounding box (including body radii) cleanly on (cx, cy)
+  const spine = buildArcSpine(rawPts, baseRadius, getSnakeAnatomyConfig().segmentCount);
+  // Center the visual silhouette bounding box (including body radii and V3 snout reach) cleanly on (cx, cy)
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (const p of spine.points) {
-    minX = Math.min(minX, p.x - p.radius);
-    maxX = Math.max(maxX, p.x + p.radius);
-    minY = Math.min(minY, p.y - p.radius);
-    maxY = Math.max(maxY, p.y + p.radius);
+  for (let i = 0; i < spine.points.length; i++) {
+    const p = spine.points[i];
+    const pad = i === 0 ? Math.max(p.radius, baseRadius * 1.4) : p.radius;
+    minX = Math.min(minX, p.x - pad);
+    maxX = Math.max(maxX, p.x + pad);
+    minY = Math.min(minY, p.y - pad);
+    maxY = Math.max(maxY, p.y + pad);
   }
   const shiftX = cx - (minX + maxX) * 0.5;
   const shiftY = cy - (minY + maxY) * 0.5;

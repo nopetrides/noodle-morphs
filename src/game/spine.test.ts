@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  getDerivedSnakeAnatomyMetrics,
+  getSnakeAnatomyConfig,
+  resetSnakeAnatomyConfig,
+  setSnakeAnatomyConfig,
+} from './snakeAnatomyConfig';
+import {
+  applySpineGirthScale,
   computeOutlineGeometry,
+  computeVigorGirthScale,
   createSpine,
   getBallPythonRadius,
   hitTestSpine,
@@ -65,9 +73,25 @@ test('Ball python radius profile has plump mid-body, narrower neck, and tapered 
   const mid = getBallPythonRadius(0.45, 16);
   const tail = getBallPythonRadius(1.0, 16);
 
-  assert.ok(mid > neck, 'Mid-body should be plumper than tucked neck');
-  assert.ok(neck > tail, 'Neck should be wider than tail tip');
+  assert.ok(mid > neck * 1.8, 'Mid-body should be substantially plumper than slender ball python neck');
+  assert.ok(neck > tail * 2.0, 'Neck should be clearly wider than crisp pointed tail tip');
   assert.ok(tail > 0, 'Tail tip radius should stay positive');
+
+  // Vigour girth scaling clamps smoothly in [0.84, 1.14] and scales mid-body girth without distorting neck/tail bounds
+  const baseline = computeVigorGirthScale(100, 100);
+  const tired = computeVigorGirthScale(100, 20);
+  const fragile = computeVigorGirthScale(55, 55);
+  const hearty = computeVigorGirthScale(135, 135);
+  assert.equal(baseline, 1);
+  assert.ok(tired < baseline && tired >= 0.84);
+  assert.ok(fragile < baseline && fragile >= 0.84);
+  assert.ok(hearty > baseline && hearty <= 1.14);
+
+  const spine = createSpine(300, 300, 0, 38, 11.2, 14.2, fragile);
+  const midIdx = Math.floor(spine.points.length * 0.48);
+  const leanMid = spine.points[midIdx].radius;
+  applySpineGirthScale(spine, hearty);
+  assert.ok(spine.points[midIdx].radius > leanMid * 1.15, 'applySpineGirthScale should plump mid-body for higher vigour');
 });
 
 test('Outline geometry and body hit-testing match spine coordinates', () => {
@@ -208,6 +232,153 @@ test('Body segments follow the exact ground path carved by the head pivot with o
     );
   }
 });
+
+test('Periscoping starts smoothly from current pose with zero snap, keeps posterior body planted, and pans slowly', () => {
+  const bounds = { minX: 40, maxX: 960, minY: 40, maxY: 600 };
+  const periSpine = createSpine(480, 320, 0, 26, 10.8, 15.0);
+
+  // Slither first so the neck enters periscope from a non-zero curved pose
+  for (let i = 0; i < 45; i++) {
+    stepSpine(periSpine, {
+      targetX: 720,
+      targetY: 260,
+      speed: 45,
+      dt: 1 / 60,
+      motionMode: 'slither',
+      bounds,
+    });
+  }
+
+  const beforeEntry = periSpine.points.map((p) => ({ x: p.x, y: p.y }));
+  const initialPosterior = periSpine.points.slice(8).map((p) => ({ x: p.x, y: p.y }));
+
+  // Frame 1 of periscope must start right from current position (zero snap / catch-up jump!)
+  stepSpine(periSpine, {
+    targetX: 680,
+    targetY: 320,
+    speed: 45,
+    dt: 1 / 60,
+    motionMode: 'periscope',
+    bounds,
+  });
+  for (let i = 0; i < periSpine.points.length; i++) {
+    const entryJump = Math.hypot(
+      periSpine.points[i].x - beforeEntry[i].x,
+      periSpine.points[i].y - beforeEntry[i].y
+    );
+    assert.ok(
+      entryJump < 1.2,
+      `Periscope entry snapped node ${i} by ${entryJump.toFixed(2)}px on frame 1`
+    );
+  }
+
+  // Run 8 seconds of slow periscoping with random pauses & scans
+  let minHeadY = Infinity;
+  let maxHeadY = -Infinity;
+  let minHeadAngle = Infinity;
+  let maxHeadAngle = -Infinity;
+  let maxFrameStep = 0;
+  for (let i = 0; i < 480; i++) {
+    const prev = periSpine.points.map((p) => ({ x: p.x, y: p.y }));
+    stepSpine(periSpine, {
+      targetX: 680,
+      targetY: 320,
+      speed: 45,
+      dt: 1 / 60,
+      motionMode: 'periscope',
+      bounds,
+    });
+    for (let j = 1; j < periSpine.points.length; j++) {
+      const step = Math.hypot(periSpine.points[j].x - prev[j].x, periSpine.points[j].y - prev[j].y);
+      if (step > maxFrameStep) maxFrameStep = step;
+    }
+    if (periSpine.points[1].y < minHeadY) minHeadY = periSpine.points[1].y;
+    if (periSpine.points[1].y > maxHeadY) maxHeadY = periSpine.points[1].y;
+    if (periSpine.points[1].angle < minHeadAngle) minHeadAngle = periSpine.points[1].angle;
+    if (periSpine.points[1].angle > maxHeadAngle) maxHeadAngle = periSpine.points[1].angle;
+  }
+
+  assert.ok(
+    (periSpine.headElevation ?? 0) > 0.85,
+    `Expected headElevation > 0.85 during periscope, got ${periSpine.headElevation}`
+  );
+  assert.ok(
+    maxFrameStep < 1.2,
+    `Expected calm slow periscope node step < 1.2px/frame, got ${maxFrameStep.toFixed(2)}px/frame`
+  );
+  assert.ok(
+    maxHeadY - minHeadY > 10,
+    `Expected lifted neck to pan laterally > 10px, got ${(maxHeadY - minHeadY).toFixed(1)}px`
+  );
+  assert.ok(
+    maxHeadAngle - minHeadAngle > 0.16,
+    `Expected FK neck rotation to rotate head facing angle > 0.16 rad, got ${(maxHeadAngle - minHeadAngle).toFixed(2)} rad`
+  );
+  for (let i = 8; i < periSpine.points.length; i++) {
+    const drift = Math.hypot(
+      periSpine.points[i].x - initialPosterior[i - 8].x,
+      periSpine.points[i].y - initialPosterior[i - 8].y
+    );
+    assert.ok(drift < 0.01, `Posterior node ${i} moved ${drift.toFixed(3)}px during periscope`);
+  }
+
+  // Dramatically slowed, lever-safe settle onto path + chug-free resume back to slither (240 frames = 4s)
+  let maxResumeHeadStep = 0;
+  for (let i = 0; i < 240; i++) {
+    const prevAngles = periSpine.points.map((p) => p.angle);
+    const prevHeadX = periSpine.points[1].x;
+    const prevHeadY = periSpine.points[1].y;
+    stepSpine(periSpine, {
+      targetX: 820,
+      targetY: 260,
+      speed: 45,
+      dt: 1 / 60,
+      motionMode: 'slither',
+      bounds,
+    });
+    const headStep = Math.hypot(periSpine.points[1].x - prevHeadX, periSpine.points[1].y - prevHeadY);
+    if (headStep > maxResumeHeadStep) maxResumeHeadStep = headStep;
+    for (let j = 0; j < periSpine.points.length; j++) {
+      const dAng = Math.abs(normalizeAngle(periSpine.points[j].angle - prevAngles[j]));
+      assert.ok(
+        dAng < 0.22,
+        `Chug/snap at node ${j} on resume frame ${i}: dAng=${dAng.toFixed(3)}`
+      );
+    }
+  }
+  assert.ok(
+    maxResumeHeadStep < 1.15,
+    `Expected calm lever-safe head speed during settle/resume < 1.15px/frame, got ${maxResumeHeadStep.toFixed(2)}px/frame`
+  );
+  assert.ok((periSpine.headElevation ?? 1) < 0.15, 'Head elevation should lower smoothly when resuming slither');
+});
+
+test('SnakeAnatomyConfig dynamically rescales spine, pattern density, scale rows, and motion metrics', () => {
+  try {
+    resetSnakeAnatomyConfig();
+    const baseCfg = getSnakeAnatomyConfig();
+    const baseMetrics = getDerivedSnakeAnatomyMetrics();
+    assert.equal(baseCfg.lengthToWidthRatio, 9.0);
+    assert.equal(baseCfg.segmentCount, 26);
+    assert.ok(Math.abs(baseMetrics.terrariumSegmentLength - 10.8) < 1e-4);
+
+    setSnakeAnatomyConfig({ lengthToWidthRatio: 12.0, segmentCount: 32, terrariumBaseRadius: 15.0 });
+    const nextMetrics = getDerivedSnakeAnatomyMetrics();
+    const spine = createSpine(200, 200, 0);
+    assert.equal(spine.points.length, 32);
+    const actualRatio = ((spine.points.length - 1) * spine.segmentLength) / (2 * spine.baseRadius);
+    assert.ok(Math.abs(actualRatio - 12.0) < 1e-4, `Expected exact 12.0:1 ratio, got ${actualRatio}`);
+    assert.ok(nextMetrics.longitudinalPatternDensity > baseMetrics.longitudinalPatternDensity);
+    assert.ok(nextMetrics.dorsalScaleRows > baseMetrics.dorsalScaleRows);
+    assert.ok(nextMetrics.slitherPhaseRate < baseMetrics.slitherPhaseRate);
+    assert.ok(nextMetrics.periscopeAnchorIndex > baseMetrics.periscopeAnchorIndex);
+  } finally {
+    resetSnakeAnatomyConfig();
+  }
+});
+
+
+
 
 
 

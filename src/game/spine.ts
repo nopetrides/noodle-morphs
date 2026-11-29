@@ -1,37 +1,80 @@
-import type { SnakeSpine, SpinePoint } from './types';
+import { getDerivedSnakeAnatomyMetrics } from './snakeAnatomyConfig';
+import type { SnakeMotionMode, SnakeSpine, SpinePoint } from './types';
+
+function smoothCos(u: number): number {
+  const c = Math.max(0, Math.min(1, u));
+  return 0.5 - 0.5 * Math.cos(c * Math.PI);
+}
 
 /**
- * Ball python anatomical body radius profile along normalized spine parameter t in [0, 1].
- * 0.00 (node 0) = rounded snout, ~0.04 (node 1) = wide cheeks / rigid skull pivot,
- * ~0.12 (node 3) = tucked neck, 0.28..0.72 = plump mid-body, 1.00 = soft tapered tail tip.
+ * Computes a mid-body girth multiplier in [0.84, 1.14] from a snake's lineage health & current vigour:
+ * - Hearty high-vigour breeders (`lineageVigor > 100`, rested) look plumper ("thicc" adult build)
+ * - Baseline healthy adults (`100 / 100`) render at `1.00` (~14.5:1 real ball python ratio)
+ * - Fragile low-vigour or tired breeders render subtly sleeker (`~0.84–0.94`) while keeping skull/neck crisp.
  */
-export function getBallPythonRadius(t: number, baseRadius: number): number {
-  const clamped = Math.max(0, Math.min(1, t));
-  if (clamped < 0.045) {
-    // Rounded snout swelling into wide cheeks at node 1
-    const u = clamped / 0.045;
-    return baseRadius * (0.56 + 0.37 * Math.sin(u * Math.PI * 0.55));
+export function computeVigorGirthScale(lineageVigor = 100, currentVigor?: number): number {
+  const safeMax = Math.max(20, Number.isFinite(lineageVigor) ? lineageVigor : 100);
+  const lineageNorm = Math.max(-1, Math.min(1, (safeMax - 100) / 40));
+  const curRatio =
+    typeof currentVigor === 'number' && Number.isFinite(currentVigor)
+      ? Math.max(0, Math.min(1, currentVigor / safeMax))
+      : 1;
+  const raw = 1.0 + lineageNorm * 0.12 - (1 - curRatio) * 0.08;
+  return Math.max(0.84, Math.min(1.14, raw));
+}
+
+/**
+ * Empirically fitted Ball Python (*Python regius*) anatomical body radius profile along normalized spine t in [0, 1].
+ * Derived from top-down reference measurements (15.5–17.6:1 L:W, 0.57× skull, 0.35–0.39× slender neck,
+ * plump posterior-shifted mid-body plateau, and crisp pointed tail taper).
+ * Note: The rigid sculpted skull (`snakeRenderer.ts`) overlays t in [0, ~0.06], so nodes 0..1 stay tucked
+ * seamlessly at neck-base width underneath the sculpted jaw cheeks.
+ */
+export function getBallPythonRadius(t: number, baseRadius: number, girthScale = 1.0): number {
+  const c = Math.max(0, Math.min(1, t));
+  const g = Math.max(0.8, Math.min(1.2, girthScale));
+  const neckG = 0.85 + 0.15 * g;
+
+  if (c < 0.05) {
+    // Tucked skull/neck junction beneath the rigid sculpted V3 head
+    return baseRadius * 0.34 * neckG;
   }
-  if (clamped < 0.13) {
-    // Wide skull tapering smoothly into tucked neck behind the head pivot
-    const u = (clamped - 0.045) / 0.085;
-    const headR = 0.93;
-    const neckR = 0.6;
-    return baseRadius * (headR + (neckR - headR) * (0.5 - 0.5 * Math.cos(u * Math.PI)));
+  if (c < 0.165) {
+    // Crisp, natural slender ball python neck (matches Tile 4 Breeding Adult profile)
+    const u = (c - 0.05) / 0.115;
+    return baseRadius * (0.34 + 0.08 * u) * neckG;
   }
-  if (clamped < 0.32) {
-    // Neck swelling gently into plump mid-body
-    const u = (clamped - 0.13) / 0.19;
-    return baseRadius * (0.6 + 0.46 * (0.5 - 0.5 * Math.cos(u * Math.PI)));
+  if (c < 0.35) {
+    // Smooth shoulder swell into plump heavy-bodied mid-section
+    const u = (c - 0.165) / 0.185;
+    const startR = 0.42 * neckG;
+    return baseRadius * (startR + (1.0 * g - startR) * smoothCos(u));
   }
-  if (clamped < 0.72) {
-    // Cozy full mid-body
-    const u = (clamped - 0.32) / 0.4;
-    return baseRadius * (1.06 - 0.08 * Math.pow(u, 1.4));
+  if (c < 0.68) {
+    // Broad adult ball python mid-body plateau
+    const u = (c - 0.35) / 0.33;
+    return baseRadius * (1.0 - 0.08 * Math.pow(u, 1.3)) * g;
   }
-  // Smooth taper to rounded ball python tail tip
-  const u = (clamped - 0.72) / 0.28;
-  return baseRadius * Math.max(0.22, 0.98 * Math.pow(1 - u, 1.05));
+  if (c < 0.85) {
+    // Posterior taper toward vent
+    const u = (c - 0.68) / 0.17;
+    const startR = 0.92 * g;
+    const endR = 0.48 * g;
+    return baseRadius * (startR + (endR - startR) * smoothCos(u));
+  }
+  // Crisp short pointed ball python tail taper
+  const u = Math.max(0, Math.min(1, (c - 0.85) / 0.15));
+  return baseRadius * Math.max(0.08, 0.48 * g * Math.pow(Math.max(0, 1 - u), 1.2));
+}
+
+/** Updates an existing spine's per-node radii in place when a snake's vigour/girth changes. */
+export function applySpineGirthScale(spine: SnakeSpine, girthScale: number): void {
+  const n = spine.points.length;
+  if (n < 2) return;
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1);
+    spine.points[i].radius = getBallPythonRadius(t, spine.baseRadius, girthScale);
+  }
 }
 
 export function normalizeAngle(angle: number): number {
@@ -86,10 +129,20 @@ export function createSpine(
   startX: number,
   startY: number,
   heading = 0,
-  segmentCount = 26,
-  segmentLength = 10.5,
-  baseRadius = 15
+  segmentCount?: number,
+  segmentLength?: number,
+  baseRadius?: number,
+  girthScale = 1.0
 ): SnakeSpine {
+  const anatomy = getDerivedSnakeAnatomyMetrics();
+  const resolvedSegCount = segmentCount ?? anatomy.config.segmentCount;
+  const resolvedBaseRad = baseRadius ?? anatomy.config.terrariumBaseRadius;
+  const resolvedSegLen =
+    segmentLength ??
+    (segmentCount !== undefined || baseRadius !== undefined
+      ? (anatomy.config.lengthToWidthRatio * 2 * resolvedBaseRad) / Math.max(1, resolvedSegCount - 1)
+      : anatomy.terrariumSegmentLength);
+
   const points: SpinePoint[] = [];
   const fwdX = Math.cos(heading);
   const fwdY = Math.sin(heading);
@@ -98,15 +151,15 @@ export function createSpine(
   const perpX = -backY;
   const perpY = backX;
 
-  for (let i = 0; i < segmentCount; i++) {
-    const t = i / Math.max(1, segmentCount - 1);
+  for (let i = 0; i < resolvedSegCount; i++) {
+    const t = i / Math.max(1, resolvedSegCount - 1);
     if (i === 0) {
       // Node 0: rigid snout positioned directly ahead of the head pivot (node 1)
       points.push({
-        x: startX + fwdX * segmentLength,
-        y: startY + fwdY * segmentLength,
+        x: startX + fwdX * resolvedSegLen,
+        y: startY + fwdY * resolvedSegLen,
         angle: heading,
-        radius: getBallPythonRadius(t, baseRadius),
+        radius: getBallPythonRadius(t, resolvedBaseRad, girthScale),
       });
     } else if (i === 1) {
       // Node 1: rigid cranium / head pivot center
@@ -114,26 +167,26 @@ export function createSpine(
         x: startX,
         y: startY,
         angle: heading,
-        radius: getBallPythonRadius(t, baseRadius),
+        radius: getBallPythonRadius(t, resolvedBaseRad, girthScale),
       });
     } else {
       // Nodes 2..N-1: gentle smooth-onset S-curve (tapered near neck so node 1->2 never kinks)
       const bodyIndex = i - 1;
-      const bodyT = bodyIndex / Math.max(1, segmentCount - 2);
+      const bodyT = bodyIndex / Math.max(1, resolvedSegCount - 2);
       const neckEase = Math.min(1, bodyT / 0.25);
       const smoothEase = neckEase * neckEase * (3 - 2 * neckEase);
-      const wave = Math.sin(bodyT * Math.PI * 2.1) * segmentLength * 1.65 * smoothEase;
+      const wave = Math.sin(bodyT * Math.PI * 2.1) * resolvedSegLen * 1.65 * smoothEase;
       points.push({
-        x: startX + backX * bodyIndex * segmentLength * 0.96 + perpX * wave,
-        y: startY + backY * bodyIndex * segmentLength * 0.96 + perpY * wave,
+        x: startX + backX * bodyIndex * resolvedSegLen * 0.96 + perpX * wave,
+        y: startY + backY * bodyIndex * resolvedSegLen * 0.96 + perpY * wave,
         angle: heading,
-        radius: getBallPythonRadius(t, baseRadius),
+        radius: getBallPythonRadius(t, resolvedBaseRad, girthScale),
       });
     }
   }
 
   // Enforce rigid snout + exact distance & angular constraints down the body
-  solveDistanceAndAngleConstraints(points, segmentLength, 0.46);
+  solveDistanceAndAngleConstraints(points, resolvedSegLen, 0.46);
 
   // Seed smooth dense ground-space path history directly from initial headPivot (node 1) back to tail
   const trail = buildSmoothTrailFromPoints(points, 6);
@@ -141,8 +194,8 @@ export function createSpine(
   return {
     points,
     trail,
-    segmentLength,
-    baseRadius,
+    segmentLength: resolvedSegLen,
+    baseRadius: resolvedBaseRad,
     maxTurnAngle: 0.46,
     heading,
     slitherPhase: 0,
@@ -219,7 +272,11 @@ export function solveDistanceAndAngleConstraints(
         : Math.atan2(prev.y - points[i - 2].y, prev.x - points[i - 2].x);
 
     const delta = normalizeAngle(backAngle - parentBackAngle);
-    if (Math.abs(delta) > maxTurnAngle) {
+    // Physical thickness-based curvature limit: slender neck & tail curl tightly, while extra-plump mid-body bends in broader sweeping arcs!
+    const localR = Math.max(2, (prev.radius + curr.radius) * 0.5);
+    const thicknessTurnLimit = segmentLength / (localR * 1.5);
+    const effectiveMaxTurn = Math.min(maxTurnAngle, Math.max(0.34, thicknessTurnLimit));
+    if (Math.abs(delta) > effectiveMaxTurn) {
       // Guard against ±π sign-flip discontinuity: if a segment ever approaches opposite
       // alignment, preserve its previous bend side rather than teleporting across the body.
       let bendSign = Math.sign(delta);
@@ -228,7 +285,7 @@ export function solveDistanceAndAngleConstraints(
         const prevDelta = normalizeAngle(prevBackAngle - parentBackAngle);
         bendSign = prevDelta >= 0 ? 1 : -1;
       }
-      backAngle = parentBackAngle + bendSign * maxTurnAngle;
+      backAngle = parentBackAngle + bendSign * effectiveMaxTurn;
     }
 
     curr.x = prev.x + Math.cos(backAngle) * segmentLength;
@@ -245,13 +302,283 @@ export interface StepSpineOptions {
   dt: number;
   isResting?: boolean;
   isUpsideDown?: boolean;
+  /** Optional explicit motion behavior; defaults to 'rest' when isResting, else 'slither' */
+  motionMode?: SnakeMotionMode;
   bounds?: { minX: number; maxX: number; minY: number; maxY: number };
 }
 
+function tickTongue(spine: SnakeSpine, dt: number, rateMultiplier = 1): void {
+  if (spine.tongueActive > 0) {
+    spine.tongueActive = Math.max(0, spine.tongueActive - dt);
+  } else {
+    spine.tongueTimer -= dt * rateMultiplier;
+    if (spine.tongueTimer <= 0) {
+      spine.tongueActive = 0.42;
+      spine.tongueTimer = 3.2 + Math.random() * 5.5;
+    }
+  }
+}
+
+/**
+ * Advances the lifted neck (`anchorIdx - 1` down to `1`) using true Forward Kinematics (FK)
+ * up the chain from the planted shoulder (`anchorIdx`): rotating any lower neck joint
+ * naturally rotates every node above it including where the head is facing.
+ * Returns the maximum absolute relative joint bend across the neck/head after stepping.
+ */
+function stepNeckForwardKinematics(
+  spine: SnakeSpine,
+  anchorIdx: number,
+  targetTotalPan: number,
+  targetHeadLead: number,
+  maxJointRot: number,
+  maxHeadRelRot: number,
+  dt: number,
+  isUpsideDown: boolean
+): number {
+  const pts = spine.points;
+  const segLen = spine.segmentLength;
+  const anchorPt = pts[anchorIdx];
+  const neckCount = Math.max(1, anchorIdx - 1);
+
+  // Measure exact current segment directions & relative joint bends up the chain (zero snap!)
+  const curSegAngles: number[] = new Array(anchorIdx + 1);
+  curSegAngles[anchorIdx] = anchorPt.angle;
+  for (let i = anchorIdx - 1; i >= 1; i--) {
+    const parent = pts[i + 1];
+    const dx = pts[i].x - parent.x;
+    const dy = pts[i].y - parent.y;
+    curSegAngles[i] = Math.hypot(dx, dy) > 1e-5 ? Math.atan2(dy, dx) : curSegAngles[i + 1];
+  }
+  const curHeadRel = normalizeAngle(pts[1].angle - curSegAngles[1]);
+
+  // Distribute targetTotalPan smoothly across neck joints (tapered gently near shoulder & tip)
+  // while staying strictly inside smooth curvature bounds (`maxTurnAngle * 0.58`)
+  const maxSmoothJointBend = spine.maxTurnAngle * 0.58;
+  let weightSum = 0;
+  const weights: number[] = new Array(anchorIdx);
+  for (let i = anchorIdx - 1; i >= 1; i--) {
+    const u = (anchorIdx - i) / neckCount; // 0 near shoulder -> 1 at head
+    const w = 0.65 + 0.7 * Math.sin(u * Math.PI);
+    weights[i] = w;
+    weightSum += w;
+  }
+
+  let accumAngle = anchorPt.angle;
+  let maxAbsBend = 0;
+  for (let i = anchorIdx - 1; i >= 1; i--) {
+    const curRel = normalizeAngle(curSegAngles[i] - curSegAngles[i + 1]);
+    const rawTargetRel = (targetTotalPan * weights[i]) / Math.max(1e-5, weightSum);
+    const targetRel = Math.max(-maxSmoothJointBend, Math.min(maxSmoothJointBend, rawTargetRel));
+    const diff = targetRel - curRel;
+    const nextRel = curRel + Math.max(-maxJointRot, Math.min(maxJointRot, diff));
+    if (Math.abs(nextRel) > maxAbsBend) maxAbsBend = Math.abs(nextRel);
+
+    // Propagate rotation UP the chain: lower neck bends directly rotate upper neck & head!
+    accumAngle = normalizeAngle(accumAngle + nextRel);
+    pts[i].x = pts[i + 1].x + Math.cos(accumAngle) * segLen;
+    pts[i].y = pts[i + 1].y + Math.sin(accumAngle) * segLen;
+    pts[i].angle = accumAngle;
+  }
+
+  // Head faces along the accumulated neck tip angle + smooth relative head look lead
+  spine.wobblePhase += dt * 3.2;
+  const wobble = isUpsideDown ? Math.sin(spine.wobblePhase) * 0.14 : 0;
+  const maxHeadRel = spine.maxTurnAngle * 0.44;
+  const clampedTargetHeadRel = Math.max(-maxHeadRel, Math.min(maxHeadRel, targetHeadLead + wobble));
+  const headRelDiff = clampedTargetHeadRel - curHeadRel;
+  const nextHeadRel = curHeadRel + Math.max(-maxHeadRelRot, Math.min(maxHeadRelRot, headRelDiff));
+  if (Math.abs(nextHeadRel) > maxAbsBend) maxAbsBend = Math.abs(nextHeadRel);
+
+  pts[1].angle = normalizeAngle(accumAngle + nextHeadRel);
+
+  // Rigidly lock snout (node 0) ahead of head pivot (node 1)
+  pts[0].angle = pts[1].angle;
+  pts[0].x = pts[1].x + Math.cos(pts[1].angle) * segLen;
+  pts[0].y = pts[1].y + Math.sin(pts[1].angle) * segLen;
+
+  spine.heading = pts[1].angle;
+  spine.trail = buildSmoothTrailFromPoints(pts, 6);
+  return maxAbsBend;
+}
+
+/**
+ * Periscoping / Looking Around:
+ * Keeps posterior body nodes (`anchorIdx..N-1`) completely planted on the substrate while
+ * the lifted neck & head (`0..anchorIdx-1`) glance in small increments via Forward Kinematics
+ * with a gently underdamped muscular spring (slight overshoot & stabilization wobble) and
+ * randomized look/pause durations.
+ */
+function stepPeriscopePose(
+  spine: SnakeSpine,
+  targetX: number,
+  targetY: number,
+  dt: number,
+  isUpsideDown: boolean
+): void {
+  const pts = spine.points;
+  const n = pts.length;
+  if (n < 12) return;
+
+  const anchorIdx = Math.min(getDerivedSnakeAnatomyMetrics().periscopeAnchorIndex, Math.max(5, n - 6));
+  const anchorPt = pts[anchorIdx];
+  const baseAxis = spine.anchorAngle ?? anchorPt.angle;
+  const phase = spine.motionPhase ?? 0;
+
+  // Randomized look / pause sub-state machine with small curious glance increments
+  let subTimer = (spine.periscopeSubTimer ?? 0) - dt;
+  let isPaused = spine.periscopeIsPaused ?? false;
+  let currentPan = spine.periscopePan ?? 0;
+  let panVel = spine.periscopePanVel ?? 0;
+  let targetPan = spine.periscopeTargetPan ?? currentPan;
+
+  if (subTimer <= 0) {
+    isPaused = !isPaused;
+    if (isPaused) {
+      // Random calm pause duration (1.0s .. 3.0s) — let residual spring velocity gently settle!
+      subTimer = 1.0 + Math.random() * 2.0;
+      targetPan = currentPan;
+    } else {
+      // Small incremental glance (0.14 .. 0.34 rad step) for a random duration (1.6s .. 3.6s)
+      subTimer = 1.6 + Math.random() * 2.0;
+      const toTarget = Math.atan2(targetY - anchorPt.y, targetX - anchorPt.x);
+      const targetBias = Math.max(-0.18, Math.min(0.18, normalizeAngle(toTarget - baseAxis) * 0.25));
+      // Bias back toward center if already near an extreme, otherwise glance either side
+      const dir =
+        currentPan > 0.42
+          ? -1
+          : currentPan < -0.42
+            ? 1
+            : Math.random() < 0.62
+              ? currentPan >= 0
+                ? -1
+                : 1
+              : currentPan >= 0
+                ? 1
+                : -1;
+      const stepMag = 0.14 + Math.random() * 0.2;
+      targetPan = Math.max(-0.68, Math.min(0.68, currentPan + dir * stepMag + targetBias * 0.35));
+    }
+  }
+
+  // Gently underdamped muscular spring (omega = 1.85, zeta = 0.62 -> subtle ~8% overshoot & stabilization wobble)
+  // Clamped angular velocity (<= 0.30 rad/s) prevents the neck lever arm from whipping the head!
+  const omega = 1.85;
+  const zeta = 0.62;
+  const accel = omega * omega * (targetPan - currentPan) - 2 * zeta * omega * panVel;
+  panVel = Math.max(-0.3, Math.min(0.3, panVel + accel * dt));
+  currentPan = Math.max(-0.78, Math.min(0.78, currentPan + panVel * dt));
+
+  spine.periscopeSubTimer = subTimer;
+  spine.periscopeIsPaused = isPaused;
+  spine.periscopePan = currentPan;
+  spine.periscopePanVel = panVel;
+  spine.periscopeTargetPan = targetPan;
+
+  // Subtle floating stabilization micro-wobble since the lifted neck is not planted on the ground
+  const floatWobble = Math.sin(phase * 2.15) * 0.016 + Math.sin(phase * 3.7 + 1.1) * 0.008;
+  const lookLead = Math.max(-0.16, Math.min(0.16, panVel * 0.42 + floatWobble * 1.6));
+
+  stepNeckForwardKinematics(
+    spine,
+    anchorIdx,
+    currentPan + floatWobble,
+    lookLead,
+    0.16 * dt,
+    0.35 * dt,
+    dt,
+    isUpsideDown
+  );
+
+  tickTongue(spine, dt, isPaused ? 0.9 : 1.45);
+}
+
 export function stepSpine(spine: SnakeSpine, opts: StepSpineOptions): void {
-  const { targetX, targetY, speed, dt, isResting = false, isUpsideDown = false, bounds } = opts;
+  const { targetX, targetY, speed, dt, isResting = false, isUpsideDown = false, motionMode, bounds } =
+    opts;
   const headPivot = spine.points[1] ?? spine.points[0];
   if (!headPivot) return;
+
+  const effectiveMode: SnakeMotionMode = motionMode ?? (isResting ? 'rest' : 'slither');
+  const prevMode: SnakeMotionMode = spine.motionMode ?? 'slither';
+
+  if (effectiveMode !== prevMode) {
+    spine.motionMode = effectiveMode;
+    spine.motionPhase = 0;
+    const n = spine.points.length;
+
+    if (effectiveMode === 'periscope') {
+      const anchorIdx = Math.min(getDerivedSnakeAnatomyMetrics().periscopeAnchorIndex, Math.max(5, n - 6));
+      const anchorPt = spine.points[anchorIdx];
+      spine.anchorAngle = anchorPt.angle;
+      // Sum actual current relative neck bends so FK starts at the exact current pose (zero snap!)
+      let curTotalBend = 0;
+      let prevA = anchorPt.angle;
+      for (let i = anchorIdx - 1; i >= 1; i--) {
+        const dx = spine.points[i].x - spine.points[i + 1].x;
+        const dy = spine.points[i].y - spine.points[i + 1].y;
+        const segA = Math.hypot(dx, dy) > 1e-5 ? Math.atan2(dy, dx) : prevA;
+        curTotalBend += normalizeAngle(segA - prevA);
+        prevA = segA;
+      }
+      const initPan = Math.max(-0.72, Math.min(0.72, curTotalBend));
+      spine.periscopePan = initPan;
+      spine.periscopePanVel = 0;
+      spine.periscopeTargetPan = initPan;
+      // Begin with a brief natural pause (0.4s .. 1.0s) before calmly glancing
+      spine.periscopeIsPaused = true;
+      spine.periscopeSubTimer = 0.4 + Math.random() * 0.6;
+    } else {
+      // Returning to ground slither/rest: resync heading & smooth breadcrumb trail
+      spine.heading = headPivot.angle;
+      spine.trail = buildSmoothTrailFromPoints(spine.points, 6);
+    }
+  }
+
+  spine.motionPhase = (spine.motionPhase ?? 0) + dt;
+  const elevTarget = effectiveMode === 'periscope' ? 1 : 0;
+  // Slow, calm elevation ramp (~1.6s to lower smoothly back to the floor)
+  const elevRate = effectiveMode === 'periscope' ? 2.4 : 1.6;
+  const nextElev =
+    (spine.headElevation ?? 0) + (elevTarget - (spine.headElevation ?? 0)) * (1 - Math.exp(-dt * elevRate));
+  spine.headElevation = nextElev < 0.002 ? 0 : nextElev;
+
+  if (effectiveMode === 'periscope') {
+    stepPeriscopePose(spine, targetX, targetY, dt, isUpsideDown);
+    return;
+  }
+
+  // Dramatically slowed, lever-safe return to smooth path before resuming ground slither:
+  // Linearly rate-limits angular return (<= 0.20 rad/s -> head moves <= ~17 px/s!) until
+  // BOTH head elevation is lowered AND the neck is calmly aligned with the body curve.
+  const currentPan = spine.periscopePan ?? 0;
+  const needsSettle =
+    spine.points.length >= 12 &&
+    ((spine.headElevation ?? 0) > 0.06 || Math.abs(currentPan) > 0.14);
+  if (needsSettle) {
+    const anchorIdx = Math.min(
+      getDerivedSnakeAnatomyMetrics().periscopeAnchorIndex,
+      Math.max(5, spine.points.length - 6)
+    );
+    const maxSettlePanStep = 0.2 * dt;
+    const nextPan =
+      Math.abs(currentPan) <= maxSettlePanStep
+        ? 0
+        : currentPan - Math.sign(currentPan) * maxSettlePanStep;
+    spine.periscopePan = nextPan;
+    spine.periscopePanVel = 0;
+    stepNeckForwardKinematics(
+      spine,
+      anchorIdx,
+      nextPan,
+      0,
+      0.16 * dt,
+      0.32 * dt,
+      dt,
+      isUpsideDown
+    );
+    tickTongue(spine, dt, 0.7);
+    return;
+  }
 
   const dx = targetX - headPivot.x;
   const dy = targetY - headPivot.y;
@@ -325,14 +652,14 @@ export function stepSpine(spine: SnakeSpine, opts: StepSpineOptions): void {
       ? speed * 0.25
       : speed;
 
-  // Advance head S-weave phase proportionally to ground distance traveled so the snake carves
-  // ~1.75 sweeping, ground-anchored S-curves along its body regardless of crawl speed
-  spine.slitherPhase += dt * (isResting ? 0.35 : activeSpeed * 0.044);
+  // Advance head S-weave phase proportionally to ground distance traveled using anatomy-derived slither rate
+  const slitherPhaseRate = getDerivedSnakeAnatomyMetrics().slitherPhaseRate;
+  spine.slitherPhase += dt * (isResting ? 0.3 : activeSpeed * slitherPhaseRate);
   spine.wobblePhase += dt * 4.2;
 
-  // Fluid ground-carving head S-weave + adorable Dinnerbone Spider head wobble
+  // Fluid ground-carving open-S head weave + adorable Dinnerbone Spider head wobble
   // Gently dampen lateral weave when curving tightly along glass borders
-  const slitherAmp = (isResting ? 0.1 : 0.52) * (1 - wallUrgency * 0.5);
+  const slitherAmp = (isResting ? 0.1 : 0.54) * (1 - wallUrgency * 0.72);
   const wobbleOffset = isUpsideDown
     ? Math.sin(spine.wobblePhase) * (0.22 * (1 - wallUrgency * 0.4))
     : 0;
@@ -356,7 +683,7 @@ export function stepSpine(spine: SnakeSpine, opts: StepSpineOptions): void {
   // so the recorded trail never bends tighter than maxTurnAngle per segmentLength
   const headDelta = normalizeAngle(desiredMoveAngle - headPivot.angle);
   const stepDist = Math.max(0.2, activeSpeed * dt);
-  const curvatureHeadLimit = (stepDist / Math.max(1, spine.segmentLength)) * spine.maxTurnAngle * 0.85;
+  const curvatureHeadLimit = (stepDist / Math.max(1, spine.segmentLength)) * spine.maxTurnAngle * 0.72;
   const maxHeadStep = Math.min(4.6 * dt, spine.maxTurnAngle * 0.42, curvatureHeadLimit);
   const clampedHeadStep = Math.max(-maxHeadStep, Math.min(maxHeadStep, headDelta));
   const nextHeadAngle = normalizeAngle(headPivot.angle + clampedHeadStep);
