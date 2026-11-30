@@ -30,6 +30,12 @@ interface SimSnake {
   targetY: number;
   retargetTimer: number;
   isResting: boolean;
+  /** Target belly-roll state (0 = dorsal-up, 1 = belly-up rest nap for Spider) */
+  bellyRollTarget: 0 | 1;
+  /** Animated cylindrical roll progress in [0, 1] */
+  bellyRoll: number;
+  /** Flank side the belly rolls in from (-1 or +1) */
+  bellyRollDir: -1 | 1;
   motionMode: SnakeMotionMode;
   highlightPulse: number;
   speedBase: number;
@@ -336,18 +342,22 @@ export function TerrariumCanvas({
         const periscopeChance =
           behavior === 'curious_periscoper'
             ? 0.48
-            : behavior === 'basking_lounger'
-              ? 0.24
-              : 0.3;
+            : behavior === 'dinnerbone_wobble'
+              ? 0.38
+              : behavior === 'basking_lounger'
+                ? 0.24
+                : 0.3;
         if (Math.random() < periscopeChance) {
           sim.motionMode = 'periscope';
           sim.isResting = false;
+          sim.bellyRollTarget = 0;
           sim.retargetTimer = 4.5 + Math.random() * 6.5;
           return;
         }
       }
 
       sim.motionMode = 'slither';
+      sim.bellyRollTarget = 0;
 
       if (behavior === 'basking_lounger' && heatLampRef.current && Math.random() < 0.62) {
         sim.targetX = props.baskingSlate.x + (Math.random() - 0.5) * props.baskingSlate.rx * 0.85;
@@ -370,8 +380,16 @@ export function TerrariumCanvas({
       sim.targetX = padX + Math.random() * Math.max(80, width - padX * 2);
       sim.targetY = padYTop + Math.random() * Math.max(80, height - padYTop - padYBottom);
       sim.retargetTimer = 5.5 + Math.random() * 6;
-      sim.isResting = Math.random() < 0.18;
-      if (sim.isResting) sim.motionMode = 'rest';
+      const restChance = behavior === 'dinnerbone_wobble' ? 0.32 : 0.18;
+      sim.isResting = Math.random() < restChance;
+      if (sim.isResting) {
+        sim.motionMode = 'rest';
+        // Intermittent Spider belly-up nap (~35% of rest cycles), smoothly rolling in from a random flank
+        if (snake.phenotype.isUpsideDown && Math.random() < 0.35) {
+          sim.bellyRollTarget = 1;
+          sim.bellyRollDir = Math.random() < 0.5 ? -1 : 1;
+        }
+      }
     };
 
     const syncSimSnakes = () => {
@@ -411,6 +429,9 @@ export function TerrariumCanvas({
             targetY: spawnY,
             retargetTimer: 1.5 + Math.random() * 3,
             isResting: false,
+            bellyRollTarget: 0,
+            bellyRoll: 0,
+            bellyRollDir: 1,
             motionMode: 'slither',
             highlightPulse: 0,
             speedBase: snake.phenotype.isUpsideDown ? 34 : 42 + (idx % 3) * 5,
@@ -467,6 +488,7 @@ export function TerrariumCanvas({
           sim.highlightPulse = 1;
           sim.spine.tongueActive = 0.42;
           sim.isResting = false;
+          sim.bellyRollTarget = 0;
           if (sim.motionMode === 'rest') {
             sim.motionMode = 'periscope';
             sim.retargetTimer = 4.5 + Math.random() * 3.5;
@@ -512,6 +534,7 @@ export function TerrariumCanvas({
           sim.targetX = pt.x + (Math.random() - 0.5) * 44;
           sim.targetY = pt.y + (Math.random() - 0.5) * 44;
           sim.isResting = false;
+          sim.bellyRollTarget = 0;
           if (snake.phenotype.behavior === 'curious_periscoper' && Math.random() < 0.45) {
             sim.motionMode = 'periscope';
             sim.retargetTimer = 4.5 + Math.random() * 4.0;
@@ -905,6 +928,13 @@ export function TerrariumCanvas({
           sim.retargetTimer -= dt;
           sim.highlightPulse = Math.max(0, sim.highlightPulse - dt * 1.8);
 
+          // Smooth cylindrical belly-roll animation (rolls onto belly ~0.95s, rolls back upright ~0.75s)
+          if (sim.bellyRoll < sim.bellyRollTarget) {
+            sim.bellyRoll = Math.min(sim.bellyRollTarget, sim.bellyRoll + dt * 1.05);
+          } else if (sim.bellyRoll > sim.bellyRollTarget) {
+            sim.bellyRoll = Math.max(sim.bellyRollTarget, sim.bellyRoll - dt * 1.35);
+          }
+
           const head = sim.spine.points[0];
           const dist = Math.hypot(sim.targetX - head.x, sim.targetY - head.y);
           if (sim.retargetTimer <= 0 || (sim.motionMode === 'slither' && dist < 24)) {
@@ -980,6 +1010,8 @@ export function TerrariumCanvas({
           name: snake.name,
           highlightPulse: sim.highlightPulse,
           skinScale: profile.skinScale,
+          bellyRoll: sim.bellyRoll,
+          bellyRollDir: sim.bellyRollDir,
         });
       }
 

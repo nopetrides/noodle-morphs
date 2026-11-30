@@ -3284,7 +3284,7 @@ export function evaluatePhenotype(
   if (isUpsideDown) {
     lineageVigor = spider === 2 ? 68 : 80;
     lineageNote =
-      'Spider wobble (−20% lineage vigor) · happily lives upside-down like Dinnerbone';
+      'Spider wobble (−20% lineage vigor) · subtle head-tilt wobble & occasional belly-up naps';
   } else if (cobblestone) {
     lineageVigor = obsidianCobble ? 114 : 108;
     lineageNote = obsidianCobble
@@ -3318,9 +3318,9 @@ export function evaluatePhenotype(
 
   if (isUpsideDown) {
     behavior = 'dinnerbone_wobble';
-    behaviorLabel = 'Upside-Down Wobbler';
+    behaviorLabel = 'Wobble Stargazer';
     healthPredisposition =
-      'Neurological head-wobble (Spider complex) · curls & glides belly-up without a care';
+      'Neurological head-wobble (Spider complex) · subtle stargazing head-tilt & occasional belly-up naps';
   } else if (cobblestone) {
     behavior = 'basking_lounger';
     behaviorLabel = 'River-Stone Lounger';

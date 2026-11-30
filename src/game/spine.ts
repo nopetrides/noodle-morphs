@@ -381,8 +381,11 @@ function stepNeckForwardKinematics(
   }
 
   // Head faces along the accumulated neck tip angle + smooth relative head look lead
-  spine.wobblePhase += dt * 3.2;
-  const wobble = isUpsideDown ? Math.sin(spine.wobblePhase) * 0.14 : 0;
+  // Spider wobble adds a gentle dual-harmonic stargazing micro-tilt strictly inside maxHeadRel (zero spine snap)
+  spine.wobblePhase += dt * 3.0;
+  const wobble = isUpsideDown
+    ? Math.sin(spine.wobblePhase) * 0.13 + Math.sin(spine.wobblePhase * 0.43) * 0.05
+    : 0;
   const maxHeadRel = spine.maxTurnAngle * 0.44;
   const clampedTargetHeadRel = Math.max(-maxHeadRel, Math.min(maxHeadRel, targetHeadLead + wobble));
   const headRelDiff = clampedTargetHeadRel - curHeadRel;
@@ -657,11 +660,12 @@ export function stepSpine(spine: SnakeSpine, opts: StepSpineOptions): void {
   spine.slitherPhase += dt * (isResting ? 0.3 : activeSpeed * slitherPhaseRate);
   spine.wobblePhase += dt * 4.2;
 
-  // Fluid ground-carving open-S head weave + adorable Dinnerbone Spider head wobble
-  // Gently dampen lateral weave when curving tightly along glass borders
+  // Fluid ground-carving open-S head weave + subtle behavioral Spider head micro-sway
+  // Gently dampen lateral weave when curving tightly along glass borders or resting
   const slitherAmp = (isResting ? 0.1 : 0.54) * (1 - wallUrgency * 0.72);
+  const wobbleScale = (isResting ? 0.25 : 1) * (1 - wallUrgency * 0.5);
   const wobbleOffset = isUpsideDown
-    ? Math.sin(spine.wobblePhase) * (0.22 * (1 - wallUrgency * 0.4))
+    ? (Math.sin(spine.wobblePhase) * 0.14 + Math.sin(spine.wobblePhase * 0.53) * 0.05) * wobbleScale
     : 0;
   let desiredMoveAngle = normalizeAngle(
     spine.heading + Math.sin(spine.slitherPhase) * slitherAmp + wobbleOffset
