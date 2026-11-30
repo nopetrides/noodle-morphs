@@ -676,6 +676,7 @@ export function MorphSimulatorPanel({
               width={310}
               height={118}
               animate
+              enableMagnifier
               debugStage={debugStage}
               skinSpecOverride={activeSkinSpec}
               seedOverride={polygenicSeed}

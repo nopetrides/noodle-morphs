@@ -503,6 +503,7 @@ export function GalleryDrawer({
                             width={250}
                             height={92}
                             animate={false}
+                            enableMagnifier
                           />
                         </div>
 
@@ -761,7 +762,7 @@ export function GalleryDrawer({
                     </select>
 
                     <div className="flex justify-center">
-                      <MiniSnakeCanvas phenotype={snake.phenotype} width={300} height={100} animate />
+                      <MiniSnakeCanvas phenotype={snake.phenotype} width={300} height={100} animate enableMagnifier />
                     </div>
 
                     <div className="text-xs text-[#BFB19E] flex flex-wrap items-center justify-between gap-2">

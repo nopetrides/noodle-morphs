@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { subscribeFrameTick } from '../game/frameClock';
 import { resolveSkinSpecForPhenotype } from '../game/genetics';
 import {
@@ -18,6 +18,18 @@ import type {
   SnakeSpine,
 } from '../game/types';
 
+// Single-active-zoom global coordinator: guarantees only one preview box renders at zoomed
+// high-resolution scale at any time (clicking Zoom on a second card un-zooms the previous one).
+let activeZoomInstanceId: number | null = null;
+let nextZoomInstanceId = 1;
+const zoomSubscribers = new Set<() => void>();
+
+function setGlobalActiveZoom(id: number | null): void {
+  if (activeZoomInstanceId === id) return;
+  activeZoomInstanceId = id;
+  for (const listener of zoomSubscribers) listener();
+}
+
 interface MiniSnakeCanvasProps {
   phenotype: SnakePhenotype;
   width?: number;
@@ -33,6 +45,14 @@ interface MiniSnakeCanvasProps {
   skinSpecOverride?: SkinPhenotypeSpec;
   seedOverride?: number;
   className?: string;
+  /**
+   * When true, shows a corner Zoom toggle (default OFF) that smoothly re-renders the entire
+   * preview box at high-resolution vector/procedural scale (~2.5x), freezes snake movement,
+   * and pans the camera view smoothly with cursor position. Only one card may be zoomed at a time.
+   */
+  enableMagnifier?: boolean;
+  /** Procedural render zoom factor when active (default 2.5) */
+  magnifierZoom?: number;
 }
 
 function drawCardBackdrop(
@@ -114,27 +134,58 @@ export function MiniSnakeCanvas({
   skinSpecOverride,
   seedOverride,
   className = '',
+  enableMagnifier = false,
+  magnifierZoom = 2.5,
 }: MiniSnakeCanvasProps) {
-  const effectiveLazy = lazy ?? !animate;
+  const instanceIdRef = useRef<number>(0);
+  if (instanceIdRef.current === 0) {
+    instanceIdRef.current = nextZoomInstanceId++;
+  }
+  const [isZoomed, setIsZoomed] = useState(false);
+  const [panNorm, setPanNorm] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
+
+  // Subscribe to single-active-zoom global coordinator (default OFF; only one card zoomed at a time)
+  useEffect(() => {
+    if (!enableMagnifier) return undefined;
+    const sync = () => {
+      setIsZoomed(activeZoomInstanceId === instanceIdRef.current);
+    };
+    zoomSubscribers.add(sync);
+    return () => {
+      zoomSubscribers.delete(sync);
+      if (activeZoomInstanceId === instanceIdRef.current) {
+        setGlobalActiveZoom(null);
+      }
+    };
+  }, [enableMagnifier]);
+
+  // While zoomed, bypass lazy worker path so the zoomed box renders immediately at crisp vector/high-res scale
+  const effectiveLazy = isZoomed ? false : (lazy ?? !animate);
   const poseSeed = seedOverride ?? phenotype.patternRule.variationSeed;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const phenoRef = useRef(phenotype);
   const debugStageRef = useRef<SkinDebugStage>(debugStage);
   const specOverrideRef = useRef<SkinPhenotypeSpec | undefined>(skinSpecOverride);
   const seedOverrideRef = useRef<number | undefined>(seedOverride);
+  const isZoomedRef = useRef(isZoomed);
+  const panNormRef = useRef(panNorm);
+  const zoomFactorRef = useRef(magnifierZoom);
   const drawRef = useRef<(() => void) | null>(null);
 
   phenoRef.current = phenotype;
   debugStageRef.current = debugStage;
   specOverrideRef.current = skinSpecOverride;
   seedOverrideRef.current = seedOverride;
+  isZoomedRef.current = isZoomed;
+  panNormRef.current = panNorm;
+  zoomFactorRef.current = magnifierZoom;
 
-  // Immediate redraw for non-lazy (animated / egg-reveal / simulator) canvases when props change
+  // Immediate redraw for non-lazy (animated / egg-reveal / simulator / zoomed) canvases when props or pan change
   useEffect(() => {
     if (!effectiveLazy) {
       drawRef.current?.();
     }
-  }, [effectiveLazy, phenotype, debugStage, skinSpecOverride, seedOverride]);
+  }, [effectiveLazy, phenotype, debugStage, skinSpecOverride, seedOverride, isZoomed, panNorm, magnifierZoom]);
 
   // Lazy progressive path for static cards (Collection, Morphdex, Jean Pool, Save Slots)
   useEffect(() => {
@@ -144,7 +195,7 @@ export function MiniSnakeCanvas({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const dpr = Math.min(window.devicePixelRatio || 1, enableMagnifier ? 2 : 1.5);
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     canvas.dataset.renderState = 'placeholder';
@@ -253,7 +304,7 @@ export function MiniSnakeCanvas({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const dpr = Math.min(window.devicePixelRatio || 1, enableMagnifier ? 2 : 1.5);
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
 
@@ -308,10 +359,23 @@ export function MiniSnakeCanvas({
     }
 
     const draw = () => {
+      const zoomed = isZoomedRef.current;
+      const z = zoomed ? zoomFactorRef.current : 1;
+      const pan = panNormRef.current;
+
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
       drawCardBackdrop(ctx, width, height);
+
+      if (zoomed && z > 1.01) {
+        const viewW = width / z;
+        const viewH = height / z;
+        const originX = pan.x * (width - viewW);
+        const originY = pan.y * (height - viewH);
+        ctx.scale(z, z);
+        ctx.translate(-originX, -originY);
+      }
 
       renderProceduralSnake(ctx, spine, phenoRef.current, {
         showShadow: true,
@@ -319,6 +383,7 @@ export function MiniSnakeCanvas({
         debugStage: debugStageRef.current,
         skinSpecOverride: specOverrideRef.current,
         seedOverride: seedOverrideRef.current,
+        forceHighResSkin: zoomed,
       });
 
       ctx.restore();
@@ -339,7 +404,9 @@ export function MiniSnakeCanvas({
     let accumMs = 0;
 
     // Route animated preview through the single master rAF tick (capped at 20 FPS, synced to frameClock)
+    // Freezes snake pose while zoomed so the player can inspect details smoothly with cursor pan.
     const unsubscribeTick = subscribeFrameTick((_now, dtMs) => {
+      if (isZoomedRef.current) return;
       accumMs += dtMs;
       if (accumMs < 48) return;
       const dt = Math.min(accumMs / 1000, 0.05);
@@ -354,14 +421,59 @@ export function MiniSnakeCanvas({
       canvas.width = 0;
       canvas.height = 0;
     };
-  }, [effectiveLazy, width, height, animate]);
+  }, [effectiveLazy, width, height, animate, enableMagnifier]);
+
+  if (!enableMagnifier) {
+    return (
+      <canvas
+        ref={canvasRef}
+        style={{ width: `${width}px`, height: `${height}px` }}
+        className={`block rounded-lg ${className}`}
+        aria-label={`${phenotype.morphName} procedural preview`}
+      />
+    );
+  }
 
   return (
-    <canvas
-      ref={canvasRef}
+    <div
+      className={`relative inline-block select-none rounded-lg ${
+        isZoomed ? 'ring-2 ring-[#E7C684]/85 shadow-lg shadow-black/50' : ''
+      }`}
       style={{ width: `${width}px`, height: `${height}px` }}
-      className={`block rounded-lg ${className}`}
-      aria-label={`${phenotype.morphName} procedural preview`}
-    />
+      onPointerMove={(e) => {
+        if (!isZoomed) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+        const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+        setPanNorm({ x: nx, y: ny });
+      }}
+    >
+      <canvas
+        ref={canvasRef}
+        style={{ width: `${width}px`, height: `${height}px` }}
+        className={`block rounded-lg ${isZoomed ? 'cursor-move' : ''} ${className}`}
+        aria-label={`${phenotype.morphName} procedural preview`}
+      />
+      <button
+        type="button"
+        title={isZoomed ? 'Exit zoomed view' : `Zoom in ${magnifierZoom.toFixed(1)}× (move cursor to pan)`}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isZoomed) {
+            setGlobalActiveZoom(null);
+          } else {
+            setPanNorm({ x: 0.5, y: 0.5 });
+            setGlobalActiveZoom(instanceIdRef.current);
+          }
+        }}
+        className={`absolute top-1 right-1 z-20 px-1.5 py-0.5 rounded text-[9px] font-mono-code border cursor-pointer transition-colors ${
+          isZoomed
+            ? 'bg-[#D9A754] border-[#FFF0C8] text-[#1A140E] font-bold shadow'
+            : 'bg-[#1D1814]/80 border-[#D8BC87]/35 text-[#D8C5A0] hover:bg-[#2A221B] hover:text-[#F7F1E5]'
+        }`}
+      >
+        {isZoomed ? `${magnifierZoom.toFixed(1)}× · Off` : 'Zoom'}
+      </button>
+    </div>
   );
 }

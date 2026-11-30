@@ -45,9 +45,12 @@ import {
   SKIN_GENERATOR_VERSION,
   unregisterGrayscaleMapField,
 } from '../game/skinField';
+import { renderProceduralSnake } from '../game/snakeRenderer';
+import { createSpine } from '../game/spine';
 import type {
   FieldOperation,
   InheritanceMode,
+  PatternMotif,
   SkinFieldPrimitiveId,
   SnakePhenotype,
 } from '../game/types';
@@ -94,9 +97,94 @@ interface StudioGeneDraft {
   textureKey: string | null;
   customTexture: ModGrayscaleTexture | null;
   textureLabel: string | null;
+  headMotif: PatternMotif | 'auto';
+  headTextureKey: string | null;
+  headTexture: ModGrayscaleTexture | null;
+  headTextureLabel: string | null;
 }
 
 const STUDIO_PREVIEW_MAP_ID = 'studio_live_preview_mask';
+const STUDIO_HEAD_MAP_ID = 'studio_live_head_mask';
+
+const STUDIO_HEAD_MOTIFS: Array<{ id: PatternMotif | 'auto'; label: string }> = [
+  { id: 'auto', label: 'Auto (match body field)' },
+  { id: 'mosaic', label: 'Speckled / Mosaic' },
+  { id: 'alien_heads', label: 'Classic Ball Python' },
+  { id: 'facets', label: 'Faceted Gem' },
+  { id: 'veins', label: 'Mineral Veins' },
+  { id: 'strata', label: 'Banded Strata' },
+  { id: 'bismuth', label: 'Bismuth Hopper' },
+  { id: 'magma_cracks', label: 'Magma Fissures' },
+  { id: 'ripples', label: 'Water Ripples' },
+  { id: 'cobblestone', label: 'Cobblestone Plates' },
+  { id: 'milk_bands', label: 'Milk Band Cap' },
+  { id: 'inkblot', label: 'Melanistic Crown' },
+  { id: 'webbing', label: 'Spider Webbing' },
+];
+
+/**
+ * Stable, zoomed-in vertical close-up of the sculpted Ball Python skull & upper neck
+ * with the snout pointing straight down (90 deg), framed tightly on the head.
+ */
+function HeadZoomPipCanvas({
+  phenotype,
+  width = 116,
+  height = 94,
+}: {
+  phenotype: SnakePhenotype;
+  width?: number;
+  height?: number;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const bg = ctx.createRadialGradient(width * 0.5, height * 0.48, 8, width * 0.5, height * 0.5, width * 0.78);
+    bg.addColorStop(0, '#383028');
+    bg.addColorStop(1, '#221C17');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.strokeStyle = 'rgba(227, 206, 168, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, width - 1, height - 1);
+
+    // Straight vertical upper neck + sculpted head pointing down (Math.PI / 2), tightly framed on the full head
+    const spine = createSpine(width * 0.5, height * 0.28, Math.PI / 2, 26, 20, 35, 1.0);
+    for (let i = 0; i < spine.points.length; i++) {
+      spine.points[i].x = width * 0.5;
+      spine.points[i].y = height * 0.4 - i * spine.segmentLength;
+      spine.points[i].angle = Math.PI / 2;
+    }
+    renderProceduralSnake(ctx, spine, phenotype, {
+      showShadow: true,
+      skinScale: 1,
+      forceHighResSkin: true,
+    });
+    ctx.restore();
+  }, [phenotype, width, height]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      style={{ width: `${width}px`, height: `${height}px` }}
+      className="block rounded-lg"
+      aria-label={`${phenotype.morphName} head close-up`}
+    />
+  );
+}
 
 const STUDIO_PRIMITIVES: Array<{ id: SkinFieldPrimitiveId; label: string }> = [
   { id: 'speckled_granite', label: 'Starlight / Speckled' },
@@ -163,6 +251,10 @@ function createDefaultGeneDraft(index = 1): StudioGeneDraft {
     textureKey: null,
     customTexture: null,
     textureLabel: null,
+    headMotif: 'auto',
+    headTextureKey: null,
+    headTexture: null,
+    headTextureLabel: null,
   };
 }
 
@@ -172,6 +264,8 @@ function locusSpecToStudioDraft(
 ): StudioGeneDraft {
   const texKey = loc.field1x.textureKey ?? null;
   const tex = texKey && packTextures ? packTextures[texKey] ?? null : null;
+  const headTexKey = loc.headTextureKey ?? null;
+  const headTex = headTexKey && packTextures ? packTextures[headTexKey] ?? null : null;
   return {
     id: loc.id,
     name: loc.name,
@@ -189,6 +283,10 @@ function locusSpecToStudioDraft(
     textureKey: texKey,
     customTexture: tex,
     textureLabel: texKey ? `${texKey} (${tex?.width ?? 64}×${tex?.height ?? 16})` : null,
+    headMotif: loc.headMotif ?? 'auto',
+    headTextureKey: headTexKey,
+    headTexture: headTex,
+    headTextureLabel: headTexKey ? `${headTexKey} (${headTex?.width ?? 24}×${headTex?.height ?? 16})` : null,
   };
 }
 
@@ -245,7 +343,9 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
   ]);
   const [activeGeneIdx, setActiveGeneIdx] = useState<number>(0);
   const [studioDirty, setStudioDirty] = useState<boolean>(false);
+  const [headPipDosage, setHeadPipDosage] = useState<'1x' | '2x'>('1x');
   const textureInputRef = useRef<HTMLInputElement | null>(null);
+  const headTextureInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeGene = studioGenes[activeGeneIdx] ?? studioGenes[0];
 
@@ -270,6 +370,27 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
       unregisterGrayscaleMapField(livePreviewMapId);
     };
   }, [livePreviewMapId]);
+
+  // Register live custom head PNG mask synchronously before HeadZoomPipCanvas / MiniSnakeCanvas mounts
+  const liveHeadMapId = useMemo<string | null>(() => {
+    if (!activeGene.headTexture) return null;
+    const { width, height, data } = activeGene.headTexture;
+    let hash = 2166136261 ^ width ^ (height << 8);
+    const step = Math.max(1, Math.floor(data.length / 64));
+    for (let i = 0; i < data.length; i += step) {
+      hash = Math.imul(hash ^ Math.round(data[i] * 255), 16777619);
+    }
+    const mapId = `${STUDIO_HEAD_MAP_ID}_${(hash >>> 0).toString(36)}`;
+    registerGrayscaleMapField(mapId, width, height, new Float32Array(data));
+    return mapId;
+  }, [activeGene.headTexture]);
+
+  useEffect(() => {
+    if (!liveHeadMapId) return undefined;
+    return () => {
+      unregisterGrayscaleMapField(liveHeadMapId);
+    };
+  }, [liveHeadMapId]);
 
   const updateActiveGene = (patch: Partial<StudioGeneDraft>) => {
     setStudioDirty(true);
@@ -414,6 +535,43 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
     img.src = objectUrl;
   };
 
+  const handleUploadHeadPngMask = (file: File) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const w = 24;
+      const h = 16;
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      const ctx = off.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, w, h);
+      const imgData = ctx.getImageData(0, 0, w, h).data;
+      const data: number[] = new Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        const r = imgData[i * 4];
+        const g = imgData[i * 4 + 1];
+        const b = imgData[i * 4 + 2];
+        const a = imgData[i * 4 + 3] / 255;
+        const lum = ((0.299 * r + 0.587 * g + 0.114 * b) / 255) * a;
+        data[i] = Number(lum.toFixed(3));
+      }
+      const headTexKey = slugify(`${activeGene.name}_head`, `head_${activeGeneIdx + 1}`);
+      updateActiveGene({
+        headTextureKey: headTexKey,
+        headTexture: { width: w, height: h, data },
+        headTextureLabel: file.name,
+      });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      setStatusMessage({ kind: 'err', text: 'Could not decode head mask image.' });
+    };
+    img.src = objectUrl;
+  };
+
   const studioPackDraft = useMemo<ModGenePack>(() => {
     const packId = editingPackId ?? slugify(studioPackName, 'custom_pack');
     const textures: Record<string, ModGrayscaleTexture> = {};
@@ -441,6 +599,12 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
       if (useCustomTex && texKey && g.customTexture) {
         textures[texKey] = g.customTexture;
       }
+      const headTexKey = g.headTexture
+        ? slugify(g.headTextureKey ?? `${locusId}_head`, `head_${idx + 1}`)
+        : undefined;
+      if (headTexKey && g.headTexture) {
+        textures[headTexKey] = g.headTexture;
+      }
 
       const displayName = g.name.trim() || `Gene ${idx + 1}`;
       return {
@@ -449,6 +613,8 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         ...(g.mode === 'codominant' && g.superName.trim()
           ? { superName: g.superName.trim() }
           : {}),
+        ...(g.headMotif !== 'auto' ? { headMotif: g.headMotif } : {}),
+        ...(headTexKey ? { headTextureKey: headTexKey } : {}),
         mode: g.mode,
         shortCode: displayName.slice(0, 3).toUpperCase(),
         description: `Locally designed ${g.mode} morph.`,
@@ -463,13 +629,13 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         },
         ...(g.mode === 'codominant'
           ? {
-              palette2x: {
-                base: g.superBaseHex,
-                patternPrimary: g.superPatternHex,
-                bodyOpacity: g.opacity,
-                pigmentWeight: 0.92,
-              },
-            }
+            palette2x: {
+              base: g.superBaseHex,
+              patternPrimary: g.superPatternHex,
+              bodyOpacity: g.opacity,
+              pigmentWeight: 0.92,
+            },
+          }
           : {}),
         field1x: {
           field: effectiveField,
@@ -481,15 +647,15 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         },
         ...(g.mode === 'codominant'
           ? {
-              field2x: {
-                field: effectiveField,
-                operation: g.op,
-                strength: Math.min(1.15, Number((g.strength + 0.14).toFixed(2))),
-                frequency: Number((g.freq * 1.12).toFixed(2)),
-                ...(texKey ? { textureKey: texKey } : {}),
-                paramOverrides: { coverage: 0.54, blush: 0.5 },
-              },
-            }
+            field2x: {
+              field: effectiveField,
+              operation: g.op,
+              strength: Math.min(1.15, Number((g.strength + 0.14).toFixed(2))),
+              frequency: Number((g.freq * 1.12).toFixed(2)),
+              ...(texKey ? { textureKey: texKey } : {}),
+              paramOverrides: { coverage: 0.54, blush: 0.5 },
+            },
+          }
           : {}),
       };
     });
@@ -535,6 +701,7 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         ? 'crystal_facets'
         : loc.field1x.field;
     const mappedMotif = motifForSkinField(effectiveField);
+    const resolvedHeadMotif = activeGene.headMotif === 'auto' ? mappedMotif.motif : activeGene.headMotif;
     return {
       morphKey: `preview-${loc.id}-1x`,
       morphName: loc.name,
@@ -565,7 +732,7 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
           : {}),
       },
       patternRule: {
-        motif: mappedMotif.motif,
+        motif: resolvedHeadMotif,
         weight: 'medium',
         modifier: mappedMotif.modifier,
         formula: `(${loc.field1x.field.replace('_', ' ')})`,
@@ -586,10 +753,11 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
           },
         ],
         ...(livePreviewMapId ? { customMapId: livePreviewMapId } : {}),
+        ...(liveHeadMapId ? { headMapId: liveHeadMapId } : {}),
       },
       tags: ['Custom'],
     };
-  }, [studioPackDraft, activeGeneIdx, activeGene, livePreviewMapId]);
+  }, [studioPackDraft, activeGeneIdx, activeGene, livePreviewMapId, liveHeadMapId]);
 
   const studioPreview2x = useMemo<SnakePhenotype>(() => {
     const loc = studioPackDraft.loci[activeGeneIdx] ?? studioPackDraft.loci[0];
@@ -636,9 +804,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
           },
         ],
         ...(livePreviewMapId ? { customMapId: livePreviewMapId } : {}),
+        ...(liveHeadMapId ? { headMapId: liveHeadMapId } : {}),
       },
     };
-  }, [studioPackDraft, activeGeneIdx, activeGene, studioPreview1x, livePreviewMapId]);
+  }, [studioPackDraft, activeGeneIdx, activeGene, studioPreview1x, livePreviewMapId, liveHeadMapId]);
 
   const handleSaveStudioPack = (openSimulatorAfter = false) => {
     const wasEditing = editingPackId !== null;
@@ -793,7 +962,7 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
     setPubTitle(pack.name);
     setPubDescription(
       pack.description ||
-        `Custom Noodle Morphs Gene Pack with ${pack.loci.length} ${pack.loci.length === 1 ? 'gene' : 'genes'}.`
+      `Custom Noodle Morphs Gene Pack with ${pack.loci.length} ${pack.loci.length === 1 ? 'gene' : 'genes'}.`
     );
     setPubChangeNote(pack.workshopId ? `Updated to v${pack.version}` : 'Initial Steam Workshop release');
     setPubVisibility('public');
@@ -989,11 +1158,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                                 : [...prev, tag]
                             )
                           }
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-[#1F3A3D] border-[#56B8B0]/60 text-[#A6ECE3]'
-                              : 'bg-[#25201A] border-[#D8BC87]/20 text-[#A89A87] hover:text-[#EFE5D6]'
-                          }`}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${active
+                            ? 'bg-[#1F3A3D] border-[#56B8B0]/60 text-[#A6ECE3]'
+                            : 'bg-[#25201A] border-[#D8BC87]/20 text-[#A89A87] hover:text-[#EFE5D6]'
+                            }`}
                         >
                           {tag}
                         </button>
@@ -1006,11 +1174,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
 
             {pubResult && (
               <div
-                className={`rounded-xl p-3.5 border text-xs space-y-2 ${
-                  pubResult.ok
-                    ? 'bg-[#192D2A] border-[#56B8B0]/50 text-[#C8F5EF]'
-                    : 'bg-[#331D1A] border-[#D97762]/50 text-[#F6B4A6]'
-                }`}
+                className={`rounded-xl p-3.5 border text-xs space-y-2 ${pubResult.ok
+                  ? 'bg-[#192D2A] border-[#56B8B0]/50 text-[#C8F5EF]'
+                  : 'bg-[#331D1A] border-[#D97762]/50 text-[#F6B4A6]'
+                  }`}
               >
                 {pubResult.ok ? (
                   <>
@@ -1215,11 +1382,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                   setTab(t.id);
                   setStatusMessage(null);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                  tab === t.id
-                    ? 'bg-[#56B8B0] text-[#102022]'
-                    : 'bg-[#26201A] text-[#C8BAA5] hover:text-[#F7F1E5]'
-                }`}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${tab === t.id
+                  ? 'bg-[#56B8B0] text-[#102022]'
+                  : 'bg-[#26201A] text-[#C8BAA5] hover:text-[#F7F1E5]'
+                  }`}
               >
                 <Icon className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{t.label}</span>
@@ -1231,11 +1397,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         {/* Status Toast */}
         {statusMessage && (
           <div
-            className={`mx-5 mt-3 px-3.5 py-2 rounded-lg text-xs flex items-center gap-2 border ${
-              statusMessage.kind === 'ok'
-                ? 'bg-[#1B2F2C] border-[#56B8B0]/45 text-[#BCEFE9]'
-                : 'bg-[#331D1A] border-[#D97762]/45 text-[#F6B4A6]'
-            }`}
+            className={`mx-5 mt-3 px-3.5 py-2 rounded-lg text-xs flex items-center gap-2 border ${statusMessage.kind === 'ok'
+              ? 'bg-[#1B2F2C] border-[#56B8B0]/45 text-[#BCEFE9]'
+              : 'bg-[#331D1A] border-[#D97762]/45 text-[#F6B4A6]'
+              }`}
           >
             {statusMessage.kind === 'ok' ? (
               <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -1315,9 +1480,8 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                       <article
                         key={pack.packId}
                         data-testid={`installed-pack-${pack.packId}`}
-                        className={`rounded-xl bg-[#241E18] border p-4 space-y-2.5 ${
-                          isLocal ? 'border-[#D9A754]/40' : 'border-[#D8BC87]/22'
-                        }`}
+                        className={`rounded-xl bg-[#241E18] border p-4 space-y-2.5 ${isLocal ? 'border-[#D9A754]/40' : 'border-[#D8BC87]/22'
+                          }`}
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
@@ -1651,11 +1815,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                                     type="button"
                                     disabled={busy}
                                     onClick={() => void handleToggleWorkshopSubscription(item)}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
-                                      item.isSubscribed
-                                        ? 'bg-[#253B38] hover:bg-[#3A2320] text-[#9EE8DE] hover:text-[#F5B4A3] border border-[#56B8B0]/45'
-                                        : 'bg-[#56B8B0] hover:bg-[#6CCAC2] text-[#102022]'
-                                    }`}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${item.isSubscribed
+                                      ? 'bg-[#253B38] hover:bg-[#3A2320] text-[#9EE8DE] hover:text-[#F5B4A3] border border-[#56B8B0]/45'
+                                      : 'bg-[#56B8B0] hover:bg-[#6CCAC2] text-[#102022]'
+                                      }`}
                                   >
                                     {busy ? (
                                       <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -1693,11 +1856,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                   const file = e.dataTransfer.files?.[0];
                   if (file) handleFileRead(file);
                 }}
-                className={`rounded-xl border-2 border-dashed p-6 text-center transition-colors ${
-                  dragOver
-                    ? 'border-[#56B8B0] bg-[#1C2E30]'
-                    : 'border-[#D8BC87]/25 bg-[#231D17]'
-                }`}
+                className={`rounded-xl border-2 border-dashed p-6 text-center transition-colors ${dragOver
+                  ? 'border-[#56B8B0] bg-[#1C2E30]'
+                  : 'border-[#D8BC87]/25 bg-[#231D17]'
+                  }`}
               >
                 <FileJson className="w-7 h-7 text-[#7AE0D4] mx-auto mb-2" aria-hidden="true" />
                 <p className="text-xs sm:text-sm text-[#EFE5D6] font-medium">
@@ -1794,11 +1956,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                       key={`${g.id}-${idx}`}
                       type="button"
                       onClick={() => setActiveGeneIdx(idx)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer border transition-colors ${
-                        idx === activeGeneIdx
-                          ? 'bg-[#33291E] border-[#D9A754]/65 text-[#F7F1E5]'
-                          : 'bg-[#231D17] border-[#D8BC87]/18 text-[#B3A490] hover:text-[#F5EFE4]'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer border transition-colors ${idx === activeGeneIdx
+                        ? 'bg-[#33291E] border-[#D9A754]/65 text-[#F7F1E5]'
+                        : 'bg-[#231D17] border-[#D8BC87]/18 text-[#B3A490] hover:text-[#F5EFE4]'
+                        }`}
                     >
                       <span
                         className="w-2.5 h-2.5 rounded-full border border-white/25"
@@ -1834,40 +1995,41 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                 )}
               </div>
 
-              {/* Live 1x and 2x Preview */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Live 1x, 2x, and Stable Head Close-Up Preview */}
+              <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_144px] gap-3">
                 <div className="rounded-xl bg-[#241E18] border border-[#D8BC87]/22 p-3 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#F7F1E5]">
+                  <div className="flex items-center justify-between text-xs gap-1">
+                    <span className="font-semibold text-[#F7F1E5] truncate">
                       {activeGene.mode === 'recessive'
                         ? `Classic Normal (Het ${studioPreview1x.morphName})`
                         : studioPreview1x.morphName}
                     </span>
-                    <span className="font-mono-code text-[10px] text-[#B3A490]">
-                      {activeGene.mode === 'recessive' ? 'Het 1× (Wild-Type)' : '1× Visual'}
+                    <span className="font-mono-code text-[10px] text-[#B3A490] shrink-0">
+                      {activeGene.mode === 'recessive' ? 'Het 1×' : '1× Visual'}
                     </span>
                   </div>
                   <div className="flex justify-center">
                     <MiniSnakeCanvas
                       phenotype={activeGene.mode === 'recessive' ? wildTypePreview : studioPreview1x}
-                      width={260}
+                      width={230}
                       height={94}
                       animate={false}
                       lazy={false}
+                      enableMagnifier
                     />
                   </div>
                 </div>
 
                 <div className="rounded-xl bg-[#241E18] border border-[#D8BC87]/22 p-3 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#F7F1E5]">
+                  <div className="flex items-center justify-between text-xs gap-1">
+                    <span className="font-semibold text-[#F7F1E5] truncate">
                       {activeGene.mode === 'codominant'
                         ? studioPreview2x.morphName
                         : activeGene.mode === 'recessive'
                           ? studioPreview1x.morphName
                           : `${studioPreview1x.morphName} (Homozygous)`}
                     </span>
-                    <span className="font-mono-code text-[10px] text-[#E4BE74]">
+                    <span className="font-mono-code text-[10px] text-[#E4BE74] shrink-0">
                       {activeGene.mode === 'codominant'
                         ? 'Super 2×'
                         : activeGene.mode === 'recessive'
@@ -1878,10 +2040,53 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                   <div className="flex justify-center">
                     <MiniSnakeCanvas
                       phenotype={activeGene.mode === 'codominant' ? studioPreview2x : studioPreview1x}
-                      width={260}
+                      width={230}
                       height={94}
                       animate={false}
                       lazy={false}
+                      enableMagnifier
+                    />
+                  </div>
+                </div>
+
+                {/* Stable Head Pattern Close-Up */}
+                <div className="rounded-xl bg-[#241E18] border border-[#56B8B0]/35 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs gap-1">
+                    <span className="font-semibold text-[#9EE8DE]">Head</span>
+                    {activeGene.mode === 'codominant' && (
+                      <div className="inline-flex rounded bg-[#18130F] p-0.5 text-[9px] font-mono-code">
+                        <button
+                          type="button"
+                          onClick={() => setHeadPipDosage('1x')}
+                          className={`px-1.5 py-0.5 rounded cursor-pointer ${headPipDosage === '1x'
+                            ? 'bg-[#56B8B0] text-[#102022] font-semibold'
+                            : 'text-[#B3A490]'
+                            }`}
+                        >
+                          1×
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHeadPipDosage('2x')}
+                          className={`px-1.5 py-0.5 rounded cursor-pointer ${headPipDosage === '2x'
+                            ? 'bg-[#D9A754] text-[#1C1610] font-semibold'
+                            : 'text-[#B3A490]'
+                            }`}
+                        >
+                          2×
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex justify-center">
+                    <HeadZoomPipCanvas
+                      phenotype={
+                        activeGene.mode === 'codominant' && headPipDosage === '2x'
+                          ? studioPreview2x
+                          : studioPreview1x
+                      }
+                      width={116}
+                      height={94}
                     />
                   </div>
                 </div>
@@ -2110,10 +2315,70 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                     <ImageIcon className="w-3.5 h-3.5 text-[#7AE0D4]" aria-hidden="true" />
                     <span className="truncate">
                       {activeGene.textureLabel
-                        ? `Mask: ${activeGene.textureLabel}`
-                        : 'Optional PNG Mask (64×16)'}
+                        ? `Body Mask: ${activeGene.textureLabel}`
+                        : 'Optional Body Mask PNG (64×16)'}
                     </span>
                   </button>
+                </div>
+
+                {/* Head Pattern Motif & Optional Head Mask PNG */}
+                <label className="space-y-1">
+                  <span className="text-[#B3A490]">Head Pattern Style</span>
+                  <select
+                    value={activeGene.headMotif}
+                    onChange={(e) =>
+                      updateActiveGene({ headMotif: e.target.value as PatternMotif | 'auto' })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#14110E] border border-[#56B8B0]/35 text-[#F5EFE4]"
+                  >
+                    {STUDIO_HEAD_MOTIFS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="flex items-end gap-1.5">
+                  <input
+                    ref={headTextureInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleUploadHeadPngMask(file);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => headTextureInputRef.current?.click()}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#26201A] hover:bg-[#322A22] border border-[#56B8B0]/35 text-xs text-[#E6DAC8] cursor-pointer min-w-0"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-[#7AE0D4] shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {activeGene.headTextureLabel
+                        ? `Head Mask: ${activeGene.headTextureLabel}`
+                        : 'Optional Head Mask PNG (24×16)'}
+                    </span>
+                  </button>
+                  {activeGene.headTexture && (
+                    <button
+                      type="button"
+                      title="Clear custom head mask"
+                      onClick={() =>
+                        updateActiveGene({
+                          headTextureKey: null,
+                          headTexture: null,
+                          headTextureLabel: null,
+                        })
+                      }
+                      className="px-2 py-1.5 rounded-lg bg-[#331D1A] hover:bg-[#462622] border border-[#D97762]/45 text-[11px] text-[#F6B4A6] cursor-pointer shrink-0"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
               </div>
 

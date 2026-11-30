@@ -1,6 +1,7 @@
 import { resolveSkinSpecForPhenotype } from './genetics';
 import { getScaledSkinDimensions } from './renderSettings';
 import { type CachedSkinEntry, globalSkinCache } from './skinCache';
+import { getRegisteredGrayscaleMap } from './skinField';
 import { getDerivedSnakeAnatomyMetrics } from './snakeAnatomyConfig';
 import { computeOutlineGeometry } from './spine';
 import type {
@@ -344,6 +345,8 @@ export interface RenderSnakeOptions {
   cachedSkinOverride?: CachedSkinEntry;
   /** Optional quality scale factor in [0.5, 1.0] for skin texture resolution */
   skinScale?: number;
+  /** When true, always synthesizes the full high-res skin texture (used for zoomed preview inspection) */
+  forceHighResSkin?: boolean;
   /**
    * When true, renders full ventral belly scutes & chin shields (shorthand for `bellyRoll = 1`).
    */
@@ -385,6 +388,7 @@ export function renderProceduralSnake(
     seedOverride,
     cachedSkinOverride,
     skinScale = 1,
+    forceHighResSkin = false,
     renderBellyUp = false,
     bellyRoll,
     bellyRollDir = 1,
@@ -399,8 +403,9 @@ export function renderProceduralSnake(
 
   // Resolution scaling derived from active anatomy config, scaled cleanly by Render Quality preset when <1.0
   const anatomy = getDerivedSnakeAnatomyMetrics();
-  const baseW = spine.baseRadius >= 11 ? anatomy.highResSkinWidth : anatomy.miniSkinWidth;
-  const baseH = spine.baseRadius >= 11 ? 64 : 48;
+  const useHighRes = forceHighResSkin || spine.baseRadius >= 11;
+  const baseW = useHighRes ? anatomy.highResSkinWidth : anatomy.miniSkinWidth;
+  const baseH = useHighRes ? 64 : 48;
   const { width: texW, height: texH } =
     skinScale < 0.99 ? getScaledSkinDimensions(baseW, baseH, skinScale) : { width: baseW, height: baseH };
   const cachedSkin =
@@ -849,6 +854,51 @@ function hexLuminance(hex: string): number {
   return 0.299 * r + 0.587 * g + 0.114 * b;
 }
 
+const headMaskCanvasCache = new Map<string, HTMLCanvasElement>();
+
+function getOrBuildHeadMaskCanvas(headMapId: string, patternHex: string): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const map = getRegisteredGrayscaleMap(headMapId);
+  if (!map) return null;
+  const key = `${headMapId}|${patternHex}`;
+  const cached = headMaskCanvasCache.get(key);
+  if (cached) return cached;
+
+  const clean = patternHex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+      : clean;
+  const num = parseInt(full, 16);
+  const pr = Number.isNaN(num) ? 46 : (num >> 16) & 255;
+  const pg = Number.isNaN(num) ? 34 : (num >> 8) & 255;
+  const pb = Number.isNaN(num) ? 25 : num & 255;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = map.width;
+  canvas.height = map.height;
+  const mCtx = canvas.getContext('2d');
+  if (!mCtx) return null;
+  const img = mCtx.createImageData(map.width, map.height);
+  const d = img.data;
+  for (let i = 0; i < map.data.length; i++) {
+    const v = Math.max(0, Math.min(1, map.data[i]));
+    // Feather rear neck column (x = 0..10%) so head mask blends seamlessly into the neck
+    const col = i % map.width;
+    const neckFade = Math.min(1, col / Math.max(1, map.width * 0.12));
+    const alpha = Math.round(v * neckFade * 242);
+    const o = i * 4;
+    d[o] = pr;
+    d[o + 1] = pg;
+    d[o + 2] = pb;
+    d[o + 3] = alpha;
+  }
+  mCtx.putImageData(img, 0, 0);
+  if (headMaskCanvasCache.size > 24) headMaskCanvasCache.clear();
+  headMaskCanvasCache.set(key, canvas);
+  return canvas;
+}
+
 function renderHeadDetails(
   ctx: CanvasRenderingContext2D,
   spine: SnakeSpine,
@@ -947,13 +997,22 @@ function renderHeadDetails(
         ctx.fillStyle = belGrad;
         ctx.fillRect(xForS(0.04), -maxHalfW * 1.2, headLen * 1.1, maxHalfW * 2.4);
       } else {
+        const customHeadCanvas = phenotype.skinSpec?.headMapId
+          ? getOrBuildHeadMaskCanvas(phenotype.skinSpec.headMapId, palette.patternPrimary)
+          : null;
         const motif = patternRule.motif;
         const isClown = motif === 'dorsal_stripe' || motif === 'tri_stripe';
         const isBlushed = patternRule.weight === 'blushed';
         const isDenim =
           phenotype.skinSpec?.contributions.some((c) => c.field === 'denim_twill') ?? false;
 
-        if (motif === 'bismuth') {
+        if (customHeadCanvas) {
+          // Custom authored grayscale head mask mapped cleanly across the sculpted skull (neck -> snout)
+          ctx.save();
+          ctx.imageSmoothingEnabled = true;
+          ctx.drawImage(customHeadCanvas, xForS(-0.02), -maxHalfW * 1.04, headLen * 1.04, maxHalfW * 2.08);
+          ctx.restore();
+        } else if (motif === 'bismuth') {
           // Iridescent metallic hopper-crystal skull (NO yellow face stripes!)
           const metalGrad = ctx.createLinearGradient(xForS(-0.02), 0, xForS(0.22), 0);
           metalGrad.addColorStop(0, colorWithAlpha(palette.patternPrimary, 0));

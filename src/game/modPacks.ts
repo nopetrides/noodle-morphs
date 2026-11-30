@@ -15,6 +15,7 @@ import type {
   LocusId,
   ModAlleleMap,
   MorphTag,
+  PatternMotif,
   SkinFieldParams,
   SkinFieldPrimitiveId,
 } from './types';
@@ -111,6 +112,10 @@ export interface ModLocusSpec {
   palette2x?: ModPaletteSpec;
   field1x: ModFieldSpec;
   field2x?: ModFieldSpec;
+  /** Optional explicit head pattern motif override (defaults to automatic mapping from field1x) */
+  headMotif?: PatternMotif;
+  /** Optional custom grayscale head mask key (from `pack.textures`) rendered inside the sculpted skull */
+  headTextureKey?: string;
 }
 
 export interface ModSynthesisIngredient {
@@ -443,6 +448,12 @@ export function validateModGenePack(raw: unknown): ModPackValidationResult {
           ...(palette2x ? { palette2x } : {}),
           field1x,
           ...(field2x ? { field2x } : {}),
+          ...(typeof l.headMotif === 'string' && l.headMotif.trim().length > 0
+            ? { headMotif: l.headMotif.trim() as PatternMotif }
+            : {}),
+          ...(typeof l.headTextureKey === 'string' && textureKeys.has(l.headTextureKey)
+            ? { headTextureKey: l.headTextureKey }
+            : {}),
         });
       }
     }

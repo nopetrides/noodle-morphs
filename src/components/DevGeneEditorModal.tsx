@@ -894,6 +894,7 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                     height={98}
                     animate={false}
                     lazy={false}
+                    enableMagnifier
                   />
                 </div>
               </div>
@@ -917,6 +918,7 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                     height={98}
                     animate={false}
                     lazy={false}
+                    enableMagnifier
                   />
                 </div>
               </div>

@@ -54,7 +54,7 @@ export interface DerivedSnakeAnatomyMetrics {
 export const DEFAULT_SNAKE_ANATOMY_CONFIG: Readonly<SnakeAnatomyConfig> = Object.freeze({
   lengthToWidthRatio: 9.0,
   segmentCount: 26,
-  terrariumBaseRadius: 15.0,
+  terrariumBaseRadius: 18.0,
 });
 
 function clampNum(v: number, min: number, max: number): number {

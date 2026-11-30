@@ -31,6 +31,7 @@ import {
   getEnabledModRecipes,
   getModLocus,
   isModSynthesisOnlyLocus,
+  makeModTextureId,
 } from './modPacks';
 import { syncGrayscaleMapToWorkers, unsyncGrayscaleMapFromWorkers } from './renderScheduler';
 import { globalSkinCache } from './skinCache';
@@ -934,6 +935,7 @@ export function derivePatternRule(
 
   // Collect active visual Workshop / local Gene Pack field primitives so custom genes drive matching head motifs
   let activeModField: SkinFieldPrimitiveId | null = null;
+  let activeModHeadMotif: PatternMotif | null = null;
   if (modAlleles) {
     const modEntries = Object.entries(modAlleles).sort(([a], [b]) => a.localeCompare(b));
     for (const [fullId, pair] of modEntries) {
@@ -945,6 +947,7 @@ export function derivePatternRule(
       if (spec.mode === 'recessive' && c < 2) continue;
       const fieldSpec = c === 2 && spec.field2x ? spec.field2x : spec.field1x;
       activeModField = fieldSpec.field;
+      if (spec.headMotif) activeModHeadMotif = spec.headMotif;
     }
   }
 
@@ -960,7 +963,7 @@ export function derivePatternRule(
     modifier = top.modifier;
   } else if (activeModField) {
     const mapped = motifForSkinField(activeModField);
-    motif = mapped.motif;
+    motif = activeModHeadMotif ?? mapped.motif;
     weight = pastel > 0 ? 'blushed' : 'medium';
     modifier = mapped.modifier;
   } else if (magma >= 1) {
@@ -2863,6 +2866,7 @@ export function deriveSkinPhenotypeSpec(
   }
 
   // Apply active visual Workshop / local Gene Pack scalar field contributions & custom UV textures
+  let headMapId: string | undefined;
   if (modAlleles) {
     const modEntries = Object.entries(modAlleles).sort(([a], [b]) => a.localeCompare(b));
     for (const [fullId, pair] of modEntries) {
@@ -2876,6 +2880,7 @@ export function deriveSkinPhenotypeSpec(
       const built = buildModFieldContribution(modLoc.packId, fieldSpec);
       contributions.push(built.contribution);
       if (built.customMapId) customMapId = built.customMapId;
+      if (spec.headTextureKey) headMapId = makeModTextureId(modLoc.packId, spec.headTextureKey);
       if (fieldSpec.paramOverrides) {
         const po = fieldSpec.paramOverrides;
         if (typeof po.coverage === 'number') params.coverage = params.coverage * 0.35 + po.coverage * 0.65;
@@ -2944,6 +2949,7 @@ export function deriveSkinPhenotypeSpec(
     params,
     contributions,
     ...(customMapId ? { customMapId } : {}),
+    ...(headMapId ? { headMapId } : {}),
   };
 }
 

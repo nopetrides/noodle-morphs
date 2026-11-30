@@ -312,6 +312,8 @@ export interface SkinPhenotypeSpec {
   params: SkinFieldParams;
   contributions: FieldContribution[];
   customMapId?: string;
+  /** Optional custom grayscale head mask ID rendered inside the sculpted skull */
+  headMapId?: string;
 }
 
 export type SkinDebugStage = 'final' | 'raw_field' | 'pigment_mask' | 'scale_map';

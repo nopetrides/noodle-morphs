@@ -129,6 +129,13 @@ export function unregisterGrayscaleMapField(id: string): void {
   authoredMaps.delete(id);
 }
 
+export function getRegisteredGrayscaleMap(
+  id: string | undefined
+): Readonly<RegisteredGrayscaleMap> | null {
+  if (!id) return null;
+  return authoredMaps.get(id) ?? null;
+}
+
 function sampleGrayscaleMap(id: string | undefined, u: number, v: number): number {
   if (!id) return 0.5;
   const map = authoredMaps.get(id);

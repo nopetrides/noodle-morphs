@@ -360,7 +360,8 @@ test('SnakeAnatomyConfig dynamically rescales spine, pattern density, scale rows
     const baseMetrics = getDerivedSnakeAnatomyMetrics();
     assert.equal(baseCfg.lengthToWidthRatio, 9.0);
     assert.equal(baseCfg.segmentCount, 26);
-    assert.ok(Math.abs(baseMetrics.terrariumSegmentLength - 10.8) < 1e-4);
+    assert.equal(baseCfg.terrariumBaseRadius, 18.0);
+    assert.ok(Math.abs(baseMetrics.terrariumSegmentLength - 12.96) < 1e-4);
 
     setSnakeAnatomyConfig({ lengthToWidthRatio: 12.0, segmentCount: 32, terrariumBaseRadius: 15.0 });
     const nextMetrics = getDerivedSnakeAnatomyMetrics();
