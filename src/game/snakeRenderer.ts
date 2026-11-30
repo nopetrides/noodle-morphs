@@ -200,20 +200,52 @@ function drawAffineTexturedTriangle(
   ctx.restore();
 }
 
+const BELLY_HALF_ARC = Math.asin(0.76); // ~49.5 deg cylindrical half-width of the ventral scute ribbon
+
+/**
+ * Computes local roll progress [0..1] along the snake's spine (u = 0 snout -> 1 tail)
+ * with a gentle head-to-tail wave lag. Sinusoidal cylindrical projection provides natural
+ * 3D ease-in/out without double-easing.
+ */
+function sampleLocalBellyRoll(bellyRoll: number, u: number): number {
+  if (bellyRoll <= 0.001) return 0;
+  if (bellyRoll >= 0.999) return 1;
+  return Math.max(0, Math.min(1, bellyRoll * 1.16 - u * 0.16));
+}
+
+/**
+ * Projects the ventral belly ribbon's leading & trailing flank edges onto [-1, +1]
+ * as a cylinder rotates by theta = t * PI (belly emerging from +rollDir flank).
+ */
+function projectBellyCylinderEdges(t: number, rollDir: -1 | 1): { lead: number; trail: number } {
+  const theta = t * Math.PI;
+  const halfPi = Math.PI * 0.5;
+  const leadAngle = Math.max(-halfPi, Math.min(halfPi, Math.PI - BELLY_HALF_ARC - theta));
+  const trailAngle = Math.max(-halfPi, Math.min(halfPi, Math.PI + BELLY_HALF_ARC - theta));
+  return {
+    lead: rollDir * Math.sin(leadAngle),
+    trail: rollDir * Math.sin(trailAngle),
+  };
+}
+
 /**
  * Warps a cached (u, v) synthesized skin texture onto the deformed spine triangle strip.
  * Markings & scales naturally compress on the inner bend and stretch along the outer bend!
+ * When `bellyRoll > 0`, the dorsal texture smoothly slides laterally away from the incoming belly flank.
  */
 function renderUVWarpedSkinRibbon(
   ctx: CanvasRenderingContext2D,
   spine: SnakeSpine,
-  skinCanvas: HTMLCanvasElement
+  skinCanvas: HTMLCanvasElement,
+  bellyRoll = 0,
+  rollDir: -1 | 1 = 1
 ): void {
   const { left, right } = buildSpineUVRibbon(spine);
   if (left.length < 2) return;
 
   const texW = skinCanvas.width;
   const texH = skinCanvas.height;
+  const hasRoll = bellyRoll > 0.001 && bellyRoll < 0.999;
 
   // Draw tail-to-head so anterior neck and inner coils naturally layer over outer/posterior coils when balled or compacted
   for (let i = left.length - 2; i >= 0; i--) {
@@ -221,6 +253,36 @@ function renderUVWarpedSkinRibbon(
     const r0 = right[i];
     const l1 = left[i + 1];
     const r1 = right[i + 1];
+
+    let l0x = l0.x;
+    let l0y = l0.y;
+    let r0x = r0.x;
+    let r0y = r0.y;
+    let l1x = l1.x;
+    let l1y = l1.y;
+    let r1x = r1.x;
+    let r1y = r1.y;
+
+    if (hasRoll) {
+      // Because (right - left) points along -normal, +rollDir * (right - left) slides dorsal markings
+      // AWAY from the +rollDir flank where the belly is emerging!
+      const t0 = sampleLocalBellyRoll(bellyRoll, l0.u);
+      const t1 = sampleLocalBellyRoll(bellyRoll, l1.u);
+      const shift0 = rollDir * Math.sin(t0 * Math.PI * 0.5) * 0.55;
+      const shift1 = rollDir * Math.sin(t1 * Math.PI * 0.5) * 0.55;
+      const dx0 = (r0.x - l0.x) * shift0;
+      const dy0 = (r0.y - l0.y) * shift0;
+      const dx1 = (r1.x - l1.x) * shift1;
+      const dy1 = (r1.y - l1.y) * shift1;
+      l0x += dx0;
+      l0y += dy0;
+      r0x += dx0;
+      r0y += dy0;
+      l1x += dx1;
+      l1y += dy1;
+      r1x += dx1;
+      r1y += dy1;
+    }
 
     const u0 = l0.u * (texW - 1);
     const u1 = l1.u * (texW - 1);
@@ -231,12 +293,12 @@ function renderUVWarpedSkinRibbon(
     drawAffineTexturedTriangle(
       ctx,
       skinCanvas,
-      l0.x,
-      l0.y,
-      r0.x,
-      r0.y,
-      l1.x,
-      l1.y,
+      l0x,
+      l0y,
+      r0x,
+      r0y,
+      l1x,
+      l1y,
       u0,
       vLeft,
       u0,
@@ -249,12 +311,12 @@ function renderUVWarpedSkinRibbon(
     drawAffineTexturedTriangle(
       ctx,
       skinCanvas,
-      r0.x,
-      r0.y,
-      r1.x,
-      r1.y,
-      l1.x,
-      l1.y,
+      r0x,
+      r0y,
+      r1x,
+      r1y,
+      l1x,
+      l1y,
       u0,
       vRight,
       u1,
@@ -282,13 +344,25 @@ export interface RenderSnakeOptions {
   cachedSkinOverride?: CachedSkinEntry;
   /** Optional quality scale factor in [0.5, 1.0] for skin texture resolution */
   skinScale?: number;
+  /**
+   * When true, renders full ventral belly scutes & chin shields (shorthand for `bellyRoll = 1`).
+   */
+  renderBellyUp?: boolean;
+  /**
+   * Continuous cylindrical roll progress in [0, 1]: 0 = dorsal-up, 1 = belly-up.
+   * Mid-values smoothly slide the belly ribbon & chin shields in from `bellyRollDir` while
+   * the dorsal pattern slides off the opposite flank.
+   */
+  bellyRoll?: number;
+  /** Which flank the belly rolls in from (-1 or +1; default +1) */
+  bellyRollDir?: -1 | 1;
 }
 
 /**
  * Renders a procedurally animated Ball Python using:
  * 1) Persistent UV coordinates mapped onto the deformed spine triangle strip,
  * 2) Bounded LRU-cached composable scalar-field skin synthesis,
- * 3) Spider Dinnerbone upside-down belly scute mode, and crisp anatomical head details.
+ * 3) Optional belly-up ventral scute mode for Spider rest naps, and crisp anatomical head details.
  */
 export function renderProceduralSnake(
   ctx: CanvasRenderingContext2D,
@@ -311,9 +385,14 @@ export function renderProceduralSnake(
     seedOverride,
     cachedSkinOverride,
     skinScale = 1,
+    renderBellyUp = false,
+    bellyRoll,
+    bellyRollDir = 1,
   } = opts;
 
-  const { palette, isUpsideDown } = phenotype;
+  const { palette } = phenotype;
+  const effectiveRoll = Math.max(0, Math.min(1, bellyRoll ?? (renderBellyUp ? 1 : 0)));
+  const isUpsideDown = effectiveRoll >= 0.5;
   const loop = buildBodyLoop(spine);
   const spec = skinSpecOverride ?? resolveSkinSpecForPhenotype(phenotype);
   const seed = seedOverride ?? phenotype.patternRule.variationSeed;
@@ -401,14 +480,14 @@ export function renderProceduralSnake(
   ctx.clip();
 
   if (skinCanvas) {
-    // Always draw the UV-warped skin first (even on upside-down Spider snakes so dorsal flank margins peek organically!)
-    renderUVWarpedSkinRibbon(ctx, spine, skinCanvas);
+    // Always draw the UV-warped skin first (sliding laterally during a cylindrical belly roll)
+    renderUVWarpedSkinRibbon(ctx, spine, skinCanvas, effectiveRoll, bellyRollDir);
   }
 
-  if (isUpsideDown && debugStage === 'final') {
+  if (effectiveRoll > 0.001 && debugStage === 'final') {
     ctx.save();
     if (isTranslucent) ctx.globalAlpha = Math.max(0.45, bodyOpacity);
-    renderUpsideDownBelly(ctx, spine, phenotype);
+    renderUpsideDownBelly(ctx, spine, phenotype, effectiveRoll, bellyRollDir);
     ctx.restore();
   }
 
@@ -428,7 +507,7 @@ export function renderProceduralSnake(
   ctx.restore();
 
   // 6. Head details (eyes, nostrils, crown blush/eyestripes — kept minimal during field debug inspection)
-  renderHeadDetails(ctx, spine, phenotype, debugStage);
+  renderHeadDetails(ctx, spine, phenotype, debugStage, effectiveRoll, bellyRollDir);
 
   // 7. Optional subtle name caption when selected/hovered
   if (showNameTag && name) {
@@ -657,50 +736,69 @@ function drawTongue(ctx: CanvasRenderingContext2D, spine: SnakeSpine, isUpsideDo
 
 /**
  * Renders the upside-down ventral belly of a Spider gene snake ("Dinnerbone" effect):
- * Cream ventral scute ribbon centered over the UV-warped skin so dorsal markings peek along the outer flanks!
+ * Cream ventral scute ribbon that smoothly rolls in from `rollDir` as `bellyRoll` transitions 0 -> 1,
+ * settling centered over the UV-warped skin so dorsal markings peek along the outer flanks!
  */
 function renderUpsideDownBelly(
   ctx: CanvasRenderingContext2D,
   spine: SnakeSpine,
-  phenotype: SnakePhenotype
+  phenotype: SnakePhenotype,
+  bellyRoll = 1,
+  rollDir: -1 | 1 = 1
 ): void {
   const pts = spine.points;
+  const n = pts.length;
   const { palette } = phenotype;
+  const denom = Math.max(1, n - 1);
 
-  // Smooth central ventral cream strip leaving the outer ~22% of each flank showing UV-warped dorsal pattern!
-  const leftEdge: Array<{ x: number; y: number }> = [];
-  const rightEdge: Array<{ x: number; y: number }> = [];
-  for (let i = 0; i < pts.length; i++) {
+  // Smooth ventral cream strip using true 3D cylindrical projection:
+  // emerges flush along the +rollDir flank, sweeps across the body, then tucks in to [-0.76, +0.76].
+  const edgeA: Array<{ x: number; y: number }> = [];
+  const edgeB: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i < n; i++) {
     const p = pts[i];
+    const u = i / denom;
+    const t = sampleLocalBellyRoll(bellyRoll, u);
     const nx = -Math.sin(p.angle);
     const ny = Math.cos(p.angle);
-    const bellyR = p.radius * 0.76;
-    leftEdge.push({ x: p.x + nx * bellyR, y: p.y + ny * bellyR });
-    rightEdge.push({ x: p.x - nx * bellyR, y: p.y - ny * bellyR });
+    const { lead, trail } = projectBellyCylinderEdges(t, rollDir);
+    const outerOffset = trail * p.radius * 1.02;
+    const innerOffset = lead * p.radius;
+    edgeA.push({ x: p.x + nx * outerOffset, y: p.y + ny * outerOffset });
+    edgeB.push({ x: p.x + nx * innerOffset, y: p.y + ny * innerOffset });
   }
-  if (leftEdge.length > 1) {
+  if (edgeA.length > 1) {
     ctx.fillStyle = palette.belly;
     ctx.beginPath();
-    ctx.moveTo(leftEdge[0].x, leftEdge[0].y);
-    for (let i = 1; i < leftEdge.length; i++) ctx.lineTo(leftEdge[i].x, leftEdge[i].y);
-    for (let i = rightEdge.length - 1; i >= 0; i--) ctx.lineTo(rightEdge[i].x, rightEdge[i].y);
+    ctx.moveTo(edgeA[0].x, edgeA[0].y);
+    for (let i = 1; i < edgeA.length; i++) ctx.lineTo(edgeA[i].x, edgeA[i].y);
+    for (let i = edgeB.length - 1; i >= 0; i--) ctx.lineTo(edgeB[i].x, edgeB[i].y);
     ctx.closePath();
     ctx.fill();
   }
 
-  // Repeating curved ventral belly scute plates along the entire spine
-  ctx.globalAlpha = 0.34;
+  // Repeating curved ventral belly scute plates rolling smoothly across the exposed belly width
   ctx.strokeStyle = palette.outline;
   ctx.lineWidth = Math.max(1, spine.baseRadius * 0.08);
-  for (let i = 2; i < pts.length - 1; i++) {
+  for (let i = 2; i < n - 1; i++) {
     const p = pts[i];
+    const u = i / denom;
+    const t = sampleLocalBellyRoll(bellyRoll, u);
+    const { lead, trail } = projectBellyCylinderEdges(t, rollDir);
+    const outerY = trail * p.radius;
+    const innerY = lead * p.radius;
+    const yLo = Math.min(outerY, innerY) * 0.92;
+    const yHi = Math.max(outerY, innerY) * 0.92;
+    const span = yHi - yLo;
+    if (span < 1.8) continue;
+    const visibility = Math.min(1, span / Math.max(1, p.radius * 0.7));
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(p.angle);
-    const halfW = p.radius * 0.7;
+    ctx.globalAlpha = 0.34 * visibility;
     ctx.beginPath();
-    ctx.moveTo(0, -halfW);
-    ctx.quadraticCurveTo(p.radius * 0.24, 0, 0, halfW);
+    ctx.moveTo(0, yLo);
+    ctx.quadraticCurveTo(p.radius * 0.24 * visibility, (yLo + yHi) * 0.5, 0, yHi);
     ctx.stroke();
     ctx.restore();
   }
@@ -755,12 +853,17 @@ function renderHeadDetails(
   ctx: CanvasRenderingContext2D,
   spine: SnakeSpine,
   phenotype: SnakePhenotype,
-  debugStage: SkinDebugStage
+  debugStage: SkinDebugStage,
+  bellyRoll = 0,
+  rollDir: -1 | 1 = 1
 ): void {
   const frame = getHeadFrame(spine);
   if (!frame) return;
 
-  const { palette, isUpsideDown, patternRule } = phenotype;
+  const { palette, patternRule } = phenotype;
+  const headT = sampleLocalBellyRoll(bellyRoll, 0);
+  const isFullyBellyUp = headT >= 0.995;
+  const isMidRoll = headT > 0.005 && headT < 0.995;
   const { baseX, baseY, angle, maxHalfW, headLen } = frame;
   const xForS = (s: number) => s * headLen;
   const wForS = (s: number) => sampleHeadHalfWidth(s) * maxHalfW;
@@ -784,7 +887,7 @@ function renderHeadDetails(
       ctx.globalAlpha = Math.max(0.45, bodyOpacity);
     }
 
-    if (isUpsideDown) {
+    if (isFullyBellyUp) {
       // Spider Dinnerbone upside-down ventral chin shields (feathered smoothly into neck belly)
       const chinFade = ctx.createLinearGradient(xForS(-0.05), 0, xForS(0.08), 0);
       chinFade.addColorStop(0, colorWithAlpha(palette.belly, 0));
@@ -811,6 +914,11 @@ function renderHeadDetails(
       ctx.fillStyle = rearFade;
       ctx.fill();
       ctx.clip();
+
+      if (isMidRoll) {
+        ctx.save();
+        ctx.translate(0, -rollDir * headT * maxHalfW * 0.65);
+      }
 
       // Subtle lateral cheek shading across the opaque skull (s >= 0.05)
       if (!palette.isLeucistic) {
@@ -1265,6 +1373,35 @@ function renderHeadDetails(
       sheen.addColorStop(1, 'rgba(255, 250, 236, 0)');
       ctx.fillStyle = sheen;
       ctx.fillRect(-headLen * 0.15, -maxHalfW * 1.2, headLen * 1.25, maxHalfW * 2.4);
+
+      if (isMidRoll) {
+        ctx.restore(); // undo dorsal lateral slide
+
+        // Slide cream ventral chin shields in from +rollDir cheek using matching cylindrical projection
+        const { lead, trail } = projectBellyCylinderEdges(headT, rollDir);
+        const edgeY = trail * maxHalfW * 1.15;
+        const seamY = lead * maxHalfW * 1.15;
+        const yTop = Math.min(edgeY, seamY);
+        const yH = Math.abs(edgeY - seamY);
+        if (yH > 0.5) {
+          const chinRollGrad = ctx.createLinearGradient(xForS(-0.05), 0, xForS(0.08), 0);
+          chinRollGrad.addColorStop(0, colorWithAlpha(palette.belly, 0));
+          chinRollGrad.addColorStop(1, colorWithAlpha(palette.belly, 1));
+          ctx.fillStyle = chinRollGrad;
+          ctx.fillRect(xForS(-0.06), yTop, headLen * 1.2, yH);
+
+          // Sliding central mental groove along chin
+          const grooveY = (edgeY + seamY) * 0.5;
+          ctx.strokeStyle = palette.outline;
+          ctx.globalAlpha = 0.36 * Math.min(1, yH / Math.max(1, maxHalfW));
+          ctx.lineWidth = Math.max(0.9, maxHalfW * 0.08);
+          ctx.beginPath();
+          ctx.moveTo(xForS(0.92), grooveY);
+          ctx.lineTo(xForS(0.1), grooveY);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+      }
     }
     ctx.restore(); // end skull clip
 
@@ -1280,10 +1417,10 @@ function renderHeadDetails(
     ctx.restore();
   }
 
-  // 3. V3 ("Natural-Cute") expressive tucked eyes kissing the orbital rim
-  const eyeY = eyeSocketW * (isUpsideDown ? 0.94 : 0.88);
-  const rx = Math.max(1.6, maxHalfW * (isUpsideDown ? 0.19 : 0.22));
-  const ry = Math.max(1.3, maxHalfW * (isUpsideDown ? 0.13 : 0.165));
+  // 3. V3 ("Natural-Cute") expressive tucked eyes kissing the orbital rim (smoothly interpolate during roll)
+  const eyeY = eyeSocketW * (0.88 + 0.06 * headT);
+  const rx = Math.max(1.6, maxHalfW * (0.22 - 0.03 * headT));
+  const ry = Math.max(1.3, maxHalfW * (0.165 - 0.035 * headT));
 
   for (const side of [-1, 1]) {
     ctx.save();
@@ -1310,9 +1447,9 @@ function renderHeadDetails(
     ctx.ellipse(rx * 0.14, side * ry * 0.06, rx * 0.56, ry * 0.58, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    if (!isUpsideDown) {
-      // Crisp glossy catchlight
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    if (headT < 0.75) {
+      // Crisp glossy catchlight (fades smoothly as snake rolls belly-up)
+      ctx.fillStyle = `rgba(255, 255, 255, ${(0.92 * (1 - headT / 0.75)).toFixed(3)})`;
       ctx.beginPath();
       ctx.ellipse(rx * 0.3, -ry * 0.24, rx * 0.26, ry * 0.26, 0, 0, Math.PI * 2);
       ctx.fill();
