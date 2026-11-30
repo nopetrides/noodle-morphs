@@ -448,12 +448,17 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
   const sampleInstalled = packs.some((p) => p.packId === SAMPLE_CELESTIAL_PACK.packId);
 
   const handleInstallSample = () => {
-    const res = installModPack(SAMPLE_CELESTIAL_PACK, true, 'workshop');
+    const { workshopId: _unusedSampleId, ...localSample } = SAMPLE_CELESTIAL_PACK;
+    const res = installModPack(
+      { ...localSample, author: 'Noodle Morphs', source: 'local' },
+      true,
+      'local'
+    );
     if (res.ok) {
       refreshPacks();
       setStatusMessage({
         kind: 'ok',
-        text: `Installed "${res.pack.name}" (${res.pack.loci.length} genes, ${res.pack.synthesisRecipes?.length ?? 0} synthesis recipe). Enable it when starting a New Game!`,
+        text: `Installed "${res.pack.name}" (${res.pack.loci.length} genes, ${res.pack.synthesisRecipes?.length ?? 0} synthesis recipe) as a Local · Editable pack!`,
       });
     }
   };
@@ -936,8 +941,9 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
 
   const handleUninstallOrUnsubscribe = async (pack: ModGenePack) => {
     const source = getEffectivePackSource(pack);
-    if (source === 'workshop' && pack.workshopId && capabilities.workshop) {
-      const res = await unsubscribeSteamWorkshopItem(pack.workshopId);
+    const hasRealSteamId = Boolean(pack.workshopId && /^\d+$/.test(pack.workshopId));
+    if (source === 'workshop' && hasRealSteamId && capabilities.workshop) {
+      const res = await unsubscribeSteamWorkshopItem(pack.workshopId!);
       if (!res.ok) {
         setStatusMessage({ kind: 'err', text: res.error || 'Could not unsubscribe on Steam.' });
         return;
@@ -1415,60 +1421,64 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {tab === 'installed' && (
             <>
-              {/* Quick-Start Sample Workshop Pack Banner */}
-              <div className="rounded-xl bg-[#1B282A] border border-[#56B8B0]/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <div className="text-xs font-semibold text-[#9EE8DE] flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Sample Workshop Pack: Celestial Morphs</span>
+              {/* Web-only Quick-Start Sample Pack Banner (Desktop uses real Steam Workshop tab) */}
+              {!capabilities.isDesktop && (
+                <div className="rounded-xl bg-[#1B282A] border border-[#56B8B0]/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-[#9EE8DE] flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Sample Gene Pack: Celestial Morphs</span>
+                    </div>
+                    <p className="text-[11px] text-[#B8D2CF] leading-relaxed">
+                      Includes <strong>Starlight</strong> (2× Supernova), <strong>Aurora</strong> (2× Solar Flare), and{' '}
+                      <strong>Nebula</strong> (synthesized via Starlight × Aurora with a bundled grayscale UV texture).
+                    </p>
                   </div>
-                  <p className="text-[11px] text-[#B8D2CF] leading-relaxed">
-                    Includes <strong>Starlight</strong> (2× Supernova), <strong>Aurora</strong> (2× Solar Flare), and{' '}
-                    <strong>Nebula</strong> (synthesized via Starlight × Aurora with a bundled grayscale UV texture).
-                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="download-sample-pack-btn"
+                      onClick={() =>
+                        downloadJsonFile(
+                          'celestial-morphs-pack.json',
+                          exportModPackJson(SAMPLE_CELESTIAL_PACK)
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#24373A] hover:bg-[#2E464A] border border-[#56B8B0]/35 text-[11px] font-medium text-[#D5F6F2] cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>JSON</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="install-sample-pack-btn"
+                      disabled={sampleInstalled}
+                      onClick={handleInstallSample}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#56B8B0] hover:bg-[#6CCAC2] disabled:opacity-45 text-xs font-semibold text-[#102022] cursor-pointer"
+                    >
+                      {sampleInstalled ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Installed</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Install Sample</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    data-testid="download-sample-pack-btn"
-                    onClick={() =>
-                      downloadJsonFile(
-                        'celestial-morphs-pack.json',
-                        exportModPackJson(SAMPLE_CELESTIAL_PACK)
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#24373A] hover:bg-[#2E464A] border border-[#56B8B0]/35 text-[11px] font-medium text-[#D5F6F2] cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>JSON</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="install-sample-pack-btn"
-                    disabled={sampleInstalled}
-                    onClick={handleInstallSample}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#56B8B0] hover:bg-[#6CCAC2] disabled:opacity-45 text-xs font-semibold text-[#102022] cursor-pointer"
-                  >
-                    {sampleInstalled ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Installed</span>
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Install Sample</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
+              )}
 
               {packs.length === 0 ? (
                 <div className="rounded-xl bg-[#241E18] border border-[#D8BC87]/18 p-8 text-center space-y-2">
                   <p className="text-sm text-[#DFD3C2] font-medium">No Gene Packs installed yet.</p>
                   <p className="text-xs text-[#9E8F7B]">
-                    Install the sample pack above, import a `.json` pack, or design your own editable pack in Gene Studio.
+                    {capabilities.isDesktop
+                      ? 'Browse Steam Workshop, import a .json pack, or design your own editable pack in Gene Studio.'
+                      : 'Install the sample pack above, import a .json pack, or design your own editable pack in Gene Studio.'}
                   </p>
                 </div>
               ) : (
