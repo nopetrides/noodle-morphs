@@ -64,12 +64,12 @@ All animated layers route through **one single synchronized clock** (`src/game/f
 
 ---
 
-## 4. File-Backed Per-Steam-User Desktop Storage (`%APPDATA%/Noodle Morphs`)
+## 4. File-Backed Per-Steam-User Desktop Storage (`%APPDATA%/noodle-morphs`)
 
 On desktop (`capabilities.nativeStorage === true`), Steam initializes first so `storageStore.cjs` scopes save slots to the active 64-bit Steam ID (`saves/<64BitSteamID>/`, falling back to `saves/local/` when offline). `src/main.tsx` hydrates disk storage via async IPC before React mounts, and subsequent saves write asynchronously via atomic **`.tmp → rename`**:
 
 ```text
-<userData>/                             (%APPDATA%/Noodle Morphs on Windows)
+<userData>/                             (%APPDATA%/noodle-morphs on Windows)
 ├── saves/
 │   └── <64BitSteamID>/                 ← Steam Auto-Cloud target ({64BitSteamID})
 │       ├── slot_1.json                 ← Compact v2 save

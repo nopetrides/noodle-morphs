@@ -8,3 +8,7 @@ coverage/
 .env*
 pattern-ref.md
 steam_appid.txt
+steam/app_build_*.vdf
+steam/depot_build_*.vdf
+steam/*.psd
+steam/workshop_tags_*.json

@@ -47,14 +47,14 @@ Configure **Steamworks Partner → Application → Steam Cloud → Auto-Cloud**:
 
 - **Quota:** e.g. `10 MB` per user, `100` files (compact v2 saves are typically `2–20 KB` each).
 - **Root:** `WinAppDataRoaming`
-- **Subdirectory:** `Noodle Morphs/saves/{64BitSteamID}`
+- **Subdirectory:** `noodle-morphs/saves/{64BitSteamID}`
 - **Pattern:** `*.json`
 - **Recursive:** `false` *(keeps `backups/`, `settings.json`, and `window.json` strictly excluded from Cloud sync so device-specific window/display settings never conflict across PCs or Steam Deck!)*
 - **OS Root Override (Linux / SteamOS native, if shipped later):**
   - Original Root: `WinAppDataRoaming`
   - OS: `Linux`
   - New Root: `LinuxXdgConfigHome`
-  - Add/Replace Path: `Noodle Morphs/saves/{64BitSteamID}`
+  - Add/Replace Path: `noodle-morphs/saves/{64BitSteamID}`
 
 ---
 
@@ -71,7 +71,22 @@ Enable Steam Workshop in **Steamworks Partner → App Admin (`1529670`) → Appl
 
 ---
 
-## 5. When Do You Actually Need to Upload a Build to a Steam Depot?
+## 5. SteamPipe Windows Depot Packaging
+
+Keep SteamPipe build scripts (`app_build_*.vdf`, `depot_build_*.vdf`) and any `steamcmd` credentials **outside** this public repository (e.g., in a sibling local folder next to the repo).
+
+### Build & Upload Workflow
+1. Build the unpacked Windows x64 folder:
+   ```powershell
+   npm run pack:win
+   ```
+   Output: `release/win-unpacked/Noodle Morphs.exe`.
+2. Upload via `steamcmd` using your local external `app_build_1529670.vdf` (pointing `ContentRoot` to `release/win-unpacked` and excluding `steam_appid.txt`, `*.pdb`, and `*.map`).
+3. In **Steamworks Partner → SteamPipe → Builds**, promote the uploaded build to `default` or a private `beta` branch.
+
+---
+
+## 6. When Do You Actually Need to Upload a Build to a Steam Depot?
 
 | Milestone / Feature | Needs Steamworks Partner Config Publish? | Needs Actual SteamPipe Depot Upload? |
 |---|---|---|
