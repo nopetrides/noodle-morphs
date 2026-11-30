@@ -74,6 +74,7 @@ export interface ModPaletteSpec {
   belly?: string;
   outline?: string;
   eyeIris?: string;
+  headBlush?: string;
   /** Optional translucency in [0.45, 1.0] */
   bodyOpacity?: number;
   /** Blend weight against other active color genes in [0.2, 1.0] */
@@ -907,6 +908,128 @@ export function uninstallModPack(packId: string, persist = true): boolean {
   if (persist) persistInstalledPacksToStorage();
   notifyListeners();
   return true;
+}
+
+/**
+ * Links an installed local pack to its published Steam Workshop item ID so future
+ * publishes push updates directly to the same Workshop item instead of creating duplicates.
+ */
+export function updateLocalPackWorkshopId(
+  packId: string,
+  workshopId: string,
+  persist = true
+): ModGenePack | null {
+  hydrateModPacksFromStorage();
+  const existing = installedPacks.get(packId);
+  if (!existing) return null;
+  const updated: ModGenePack = {
+    ...existing,
+    workshopId: workshopId.trim(),
+  };
+  installedPacks.set(packId, updated);
+  if (persist) persistInstalledPacksToStorage();
+  notifyListeners();
+  return updated;
+}
+
+export interface WorkshopReconcileInput {
+  workshopId: string;
+  installed: boolean;
+  needsUpdate?: boolean;
+  downloading?: boolean;
+  packJson: string | null;
+  error?: string | null;
+}
+
+export interface WorkshopReconcileSummary {
+  loaded: number;
+  removed: number;
+  downloading: number;
+  errors: Array<{ workshopId: string; message: string }>;
+}
+
+/**
+ * Synchronizes subscribed Steam Workshop Gene Packs into the runtime registry:
+ * - Strictly validates every downloaded `pack.json` via `validateModGenePack` (never runs user code)
+ * - Stamps `source: 'workshop'` and `workshopId` cleanly without overwriting local/imported packs
+ * - Unregisters any previously synced `source === 'workshop'` pack whose `workshopId` is no longer subscribed
+ */
+export function reconcileWorkshopModPacks(
+  entries: readonly WorkshopReconcileInput[],
+  persist = true
+): WorkshopReconcileSummary {
+  hydrateModPacksFromStorage();
+  const activeWorkshopIds = new Set<string>();
+  const errors: Array<{ workshopId: string; message: string }> = [];
+  let loaded = 0;
+  let removed = 0;
+  let downloading = 0;
+  let changed = false;
+
+  for (const entry of entries) {
+    const wid = typeof entry.workshopId === 'string' ? entry.workshopId.trim() : '';
+    if (!wid) continue;
+    activeWorkshopIds.add(wid);
+
+    if (entry.downloading || !entry.installed) {
+      downloading++;
+      continue;
+    }
+    if (!entry.packJson) {
+      errors.push({
+        workshopId: wid,
+        message: entry.error || 'Subscribed Workshop folder did not contain a readable pack.json.',
+      });
+      continue;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(entry.packJson);
+    } catch {
+      errors.push({ workshopId: wid, message: 'Invalid JSON syntax in Workshop pack.json.' });
+      continue;
+    }
+
+    const validated = validateModGenePack(parsed);
+    if (!validated.ok) {
+      errors.push({ workshopId: wid, message: validated.errors.join(' ') });
+      continue;
+    }
+
+    // Protect player's own local editable pack if they are also subscribed to their own published Workshop item!
+    const existingSameId = installedPacks.get(validated.pack.packId);
+    if (existingSameId && existingSameId.source === 'local') {
+      loaded++;
+      continue;
+    }
+
+    const workshopPack: ModGenePack = {
+      ...validated.pack,
+      source: 'workshop',
+      workshopId: wid,
+    };
+    registerPackInternals(workshopPack);
+    loaded++;
+    changed = true;
+  }
+
+  // Remove previously synced Workshop packs that the user has unsubscribed from
+  for (const [packId, pack] of Array.from(installedPacks.entries())) {
+    if (pack.source === 'workshop' && pack.workshopId && !activeWorkshopIds.has(pack.workshopId)) {
+      unregisterPackInternals(packId);
+      removed++;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    globalSkinCache.clear();
+    if (persist) persistInstalledPacksToStorage();
+    notifyListeners();
+  }
+
+  return { loaded, removed, downloading, errors };
 }
 
 export function clearInstalledModPacks(persist = false): void {

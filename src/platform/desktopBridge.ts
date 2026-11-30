@@ -58,6 +58,76 @@ export interface DesktopDiagnostics {
   steam: DesktopSteamDiagnostics;
 }
 
+export type WorkshopSortMode = 'popular' | 'recent' | 'trend' | 'subscribed';
+export type WorkshopVisibility = 'public' | 'friends' | 'unlisted' | 'private';
+
+export interface WorkshopSubscribedPackEntry {
+  workshopId: string;
+  installed: boolean;
+  needsUpdate: boolean;
+  downloading: boolean;
+  packJson: string | null;
+  error: string | null;
+}
+
+export interface WorkshopSyncResult {
+  ok: boolean;
+  available: boolean;
+  items: WorkshopSubscribedPackEntry[];
+  error?: string;
+}
+
+export interface WorkshopCatalogItem {
+  workshopId: string;
+  title: string;
+  description: string;
+  authorSteamId64: string | null;
+  timeCreated: number;
+  timeUpdated: number;
+  tags: string[];
+  upvotes: number;
+  downvotes: number;
+  subscriptions: number;
+  previewUrl: string | null;
+  url: string;
+  isSubscribed: boolean;
+}
+
+export interface WorkshopBrowseQuery {
+  page?: number;
+  sort?: WorkshopSortMode;
+  searchText?: string;
+}
+
+export interface WorkshopBrowseResult {
+  ok: boolean;
+  available: boolean;
+  items: WorkshopCatalogItem[];
+  totalResults: number;
+  page: number;
+  error?: string;
+}
+
+export interface WorkshopPublishPayload {
+  existingWorkshopId?: string;
+  title: string;
+  description: string;
+  changeNote?: string;
+  tags?: string[];
+  visibility?: WorkshopVisibility;
+  packJson: string;
+  previewPngDataUrl?: string;
+}
+
+export interface WorkshopPublishResult {
+  ok: boolean;
+  workshopId?: string;
+  needsToAcceptAgreement?: boolean;
+  itemUrl?: string;
+  agreementUrl?: string;
+  error?: string;
+}
+
 export interface NoodleMorphsDesktopBridge {
   getCapabilities: () => Promise<PlatformCapabilities>;
   getDiagnostics: () => Promise<DesktopDiagnostics>;
@@ -79,6 +149,15 @@ export interface NoodleMorphsDesktopBridge {
     width: number;
     height: number;
   }) => Promise<{ ok: boolean }>;
+  workshopSyncSubscribed: () => Promise<WorkshopSyncResult>;
+  workshopBrowse: (opts?: WorkshopBrowseQuery) => Promise<WorkshopBrowseResult>;
+  workshopSubscribe: (workshopId: string) => Promise<{ ok: boolean; workshopId?: string; error?: string }>;
+  workshopUnsubscribe: (workshopId: string) => Promise<{ ok: boolean; workshopId?: string; error?: string }>;
+  workshopPublishPack: (payload: WorkshopPublishPayload) => Promise<WorkshopPublishResult>;
+  workshopOpenOverlay: (opts?: {
+    workshopId?: string;
+    legalAgreement?: boolean;
+  }) => Promise<{ ok: boolean; url?: string; error?: string }>;
   setTargetFps: (fps: number) => void;
   setOverlayKeepAlive: (active: boolean) => void;
   onAppSuspend: (listener: () => void) => () => void;

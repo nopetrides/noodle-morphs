@@ -61,6 +61,7 @@ import type {
   PatternMotif,
   PatternRule,
   PatternWeight,
+  SkinFieldPrimitiveId,
   SkinPhenotypeSpec,
   SnakeEntity,
   SnakePalette,
@@ -818,11 +819,61 @@ function formatMotifFormulaLabel(motif: PatternMotif): string {
 }
 
 /**
+ * Maps any procedural or custom skin field primitive to its matching head/pattern motif & modifier.
+ * Shared by `derivePatternRule` and Gene Studio live previews so custom genes render identical heads
+ * in Gene Studio, the Breeding Simulator, Terrarium, Collection, and Workshop thumbnails.
+ */
+export function motifForSkinField(field: SkinFieldPrimitiveId): {
+  motif: PatternMotif;
+  modifier: PatternModifier;
+} {
+  switch (field) {
+    case 'stepped_bismuth':
+      return { motif: 'bismuth', modifier: 'banded' };
+    case 'crystal_facets':
+      return { motif: 'facets', modifier: 'banded' };
+    case 'mineral_veins':
+    case 'wind_wisps':
+    case 'denim_twill':
+      return { motif: 'veins', modifier: 'faded' };
+    case 'banded_agate':
+      return { motif: 'strata', modifier: 'banded' };
+    case 'magma_fissures':
+      return { motif: 'magma_cracks', modifier: 'flamed' };
+    case 'water_caustics':
+      return { motif: 'ripples', modifier: 'flamed' };
+    case 'cellular_pavers':
+      return { motif: 'cobblestone', modifier: 'banded' };
+    case 'speckled_granite':
+    case 'shattered_mosaic':
+    case 'custom_map':
+      return { motif: 'mosaic', modifier: 'speckled' };
+    case 'transverse_waves':
+      return { motif: 'bars', modifier: 'banded' };
+    case 'angled_waves':
+      return { motif: 'chevrons', modifier: 'banded' };
+    case 'longitudinal_waves':
+    case 'stripe_tracks':
+      return { motif: 'tracks', modifier: 'dotted' };
+    case 'radial_rings':
+      return { motif: 'rings', modifier: 'banded' };
+    case 'radial_teardrops':
+      return { motif: 'teardrops', modifier: 'dotted' };
+    default:
+      return { motif: 'alien_heads', modifier: 'banded' };
+  }
+}
+
+/**
  * Derives a modular shader/pattern rule from genetic loci + subtle polygenic seed.
  * Wild-type and pure color/tone morphs preserve the iconic Ball Python "alien_heads" puzzle coat,
- * real pattern genes transform it authentically, and Noodle Morphs Custom genes drive preserved/elemental motifs.
+ * real pattern genes transform it authentically, and Noodle Morphs Custom & Workshop genes drive matching motifs.
  */
-export function derivePatternRule(genotype: Genotype, polygenicSeed: number): PatternRule {
+export function derivePatternRule(
+  genotype: Genotype,
+  polygenicSeed: number,
+  modAlleles?: ModAlleleMap
+): PatternRule {
   const bel = isBlueEyedLeucistic(genotype);
   const blackEl = isBlackEyedLeucistic(genotype);
   const ivory = isIvory(genotype);
@@ -881,6 +932,22 @@ export function derivePatternRule(genotype: Genotype, polygenicSeed: number): Pa
     return def.mode === 'recessive' ? c === 2 : c >= 1;
   });
 
+  // Collect active visual Workshop / local Gene Pack field primitives so custom genes drive matching head motifs
+  let activeModField: SkinFieldPrimitiveId | null = null;
+  if (modAlleles) {
+    const modEntries = Object.entries(modAlleles).sort(([a], [b]) => a.localeCompare(b));
+    for (const [fullId, pair] of modEntries) {
+      const c = countAlleles(pair);
+      if (c === 0) continue;
+      const modLoc = getModLocus(fullId);
+      if (!modLoc) continue;
+      const { spec } = modLoc;
+      if (spec.mode === 'recessive' && c < 2) continue;
+      const fieldSpec = c === 2 && spec.field2x ? spec.field2x : spec.field1x;
+      activeModField = fieldSpec.field;
+    }
+  }
+
   if (legacyCobbleOnly) {
     motif = 'cobblestone';
     weight = obsidianCobble ? 'broad' : 'medium';
@@ -891,6 +958,11 @@ export function derivePatternRule(genotype: Genotype, polygenicSeed: number): Pa
     motif = top.motif;
     weight = top.weight;
     modifier = top.modifier;
+  } else if (activeModField) {
+    const mapped = motifForSkinField(activeModField);
+    motif = mapped.motif;
+    weight = pastel > 0 ? 'blushed' : 'medium';
+    modifier = mapped.modifier;
   } else if (magma >= 1) {
     motif = 'magma_cracks';
     weight = magma === 2 ? 'broad' : 'thin';
@@ -1059,7 +1131,7 @@ export function derivePatternRule(genotype: Genotype, polygenicSeed: number): Pa
     glyph,
     frequency,
     variationSeed: r3,
-    isCustomPattern: CUSTOM_PATTERN_MOTIFS.has(motif),
+    isCustomPattern: activeModField !== null || CUSTOM_PATTERN_MOTIFS.has(motif),
   };
 }
 
@@ -1722,6 +1794,7 @@ function derivePalette(
 
   // Blend active visual Workshop / local Gene Pack palettes BEFORE melanin/albino/invert filters
   if (modAlleles) {
+    const hasCorePigment = hasPriorPigment || hasElemental || appliedBuiltinPaletteCount > 0;
     const modEntries = Object.entries(modAlleles).sort(([a], [b]) => a.localeCompare(b));
     for (const [fullId, pair] of modEntries) {
       const count = countAlleles(pair);
@@ -1731,12 +1804,21 @@ function derivePalette(
       const { spec } = modLoc;
       if (spec.mode === 'recessive' && count < 2) continue;
       const pal = count === 2 && spec.palette2x ? spec.palette2x : spec.palette1x;
-      const w = clamp(pal.pigmentWeight ?? (count === 2 ? 0.88 : 0.76), 0.2, 1);
-      const secW = clamp(w * 0.88, 0.2, 0.95);
+      const rawW = clamp(pal.pigmentWeight ?? (count === 2 ? 0.88 : 0.76), 0.2, 1);
+      // Solo custom genes take full palette fidelity (avoiding wild-type brown bleed into bright patterns/heads)
+      const w = hasCorePigment ? rawW : Math.max(rawW, 0.94);
+      const secW = hasCorePigment ? clamp(rawW * 0.88, 0.2, 0.95) : Math.max(rawW, 0.94);
       base = mixHex(base, pal.base, w);
       patternPrimary = mixHex(patternPrimary, pal.patternPrimary, secW);
       if (pal.patternSecondary) {
         patternSecondary = mixHex(patternSecondary, pal.patternSecondary, secW);
+      } else {
+        patternSecondary = mixHex(patternSecondary, mixHex(pal.base, pal.patternPrimary, 0.45), secW);
+      }
+      if (pal.headBlush) {
+        headBlush = mixHex(headBlush, pal.headBlush, secW);
+      } else {
+        headBlush = mixHex(headBlush, pal.base, secW);
       }
       if (pal.accentColor) {
         accentColor = accentColor ? mixHex(accentColor, pal.accentColor, 0.55) : pal.accentColor;
@@ -2195,6 +2277,14 @@ export function deriveSkinPhenotypeSpec(
     params.crownNotch = 0.22;
     params.localWidthVariation = 0.34;
     params.regionalCoherence = 0.62;
+    // Universal keyhole-ring modulation so Mojave reshapes blended/custom fields into rhythmic keyhole clusters
+    contributions.push({
+      field: 'radial_rings',
+      operation: 'modulate',
+      strength: 0.34,
+      frequency: 0.92,
+      params: { style: 0 },
+    });
   }
   if (lesser === 1 && !bel) {
     // Heavily blushed puzzle pattern with wider, softer alien heads
@@ -3322,7 +3412,7 @@ export function evaluatePhenotype(
   }
 
   const palette = derivePalette(genotype, polygenicSeed, modAlleles);
-  const patternRule = derivePatternRule(genotype, polygenicSeed);
+  const patternRule = derivePatternRule(genotype, polygenicSeed, modAlleles);
   const skinSpec = deriveSkinPhenotypeSpec(genotype, polygenicSeed, modAlleles);
   const isCustomMorph = tagSet.has('Custom') || patternRule.isCustomPattern;
 

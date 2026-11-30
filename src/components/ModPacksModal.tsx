@@ -1,23 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   Check,
+  CloudUpload,
   Download,
+  ExternalLink,
   FileJson,
   FlaskConical,
+  Globe,
   Image as ImageIcon,
+  Loader2,
   Package,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Search,
   Sparkles,
+  ThumbsUp,
   Trash2,
   Upload,
+  Users,
   Wand2,
   X,
 } from 'lucide-react';
-import { createWildTypeGenotype, evaluatePhenotype } from '../game/genetics';
+import { createWildTypeGenotype, evaluatePhenotype, motifForSkinField } from '../game/genetics';
 import {
   exportModPackJson,
   getInstalledModPacks,
@@ -26,8 +34,10 @@ import {
   type ModGrayscaleTexture,
   type ModLocusSpec,
   type ModPackSource,
+  reconcileWorkshopModPacks,
   SAMPLE_CELESTIAL_PACK,
   uninstallModPack,
+  updateLocalPackWorkshopId,
 } from '../game/modPacks';
 import {
   createDefaultSkinFieldParams,
@@ -41,6 +51,20 @@ import type {
   SkinFieldPrimitiveId,
   SnakePhenotype,
 } from '../game/types';
+import { renderWorkshopPackPreviewPng } from '../game/workshopPreview';
+import {
+  browseSteamWorkshop,
+  getPlatformCapabilities,
+  openSteamWorkshopOverlay,
+  publishPackToSteamWorkshop,
+  subscribeSteamWorkshopItem,
+  syncSteamWorkshopSubscribed,
+  unsubscribeSteamWorkshopItem,
+  type WorkshopCatalogItem,
+  type WorkshopPublishResult,
+  type WorkshopSortMode,
+  type WorkshopVisibility,
+} from '../platform/bridge';
 import { MiniSnakeCanvas } from './MiniSnakeCanvas';
 import { MorphSimulatorPanel } from './MorphSimulatorPanel';
 
@@ -49,7 +73,9 @@ interface ModPacksModalProps {
   onPacksChanged?: () => void;
 }
 
-type ModModalTab = 'installed' | 'import' | 'studio';
+type ModModalTab = 'installed' | 'workshop' | 'import' | 'studio';
+
+const WORKSHOP_TAG_PRESETS = ['Gene Pack', 'Custom Morphs', 'Synthesis', 'Elemental', 'Realistic'] as const;
 
 interface StudioGeneDraft {
   id: string;
@@ -174,12 +200,34 @@ function getEffectivePackSource(pack: ModGenePack): ModPackSource {
 }
 
 export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
+  const capabilities = getPlatformCapabilities();
   const [tab, setTab] = useState<ModModalTab>('installed');
   const [packs, setPacks] = useState<ModGenePack[]>(() => getInstalledModPacks());
   const [simulatingPack, setSimulatingPack] = useState<ModGenePack | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null
   );
+
+  // Steam Workshop Browse & Sync state
+  const [workshopItems, setWorkshopItems] = useState<WorkshopCatalogItem[]>([]);
+  const [workshopTotal, setWorkshopTotal] = useState<number>(0);
+  const [workshopSort, setWorkshopSort] = useState<WorkshopSortMode>('popular');
+  const [workshopSearch, setWorkshopSearch] = useState<string>('');
+  const [workshopLoading, setWorkshopLoading] = useState<boolean>(false);
+  const [workshopSyncing, setWorkshopSyncing] = useState<boolean>(false);
+  const [workshopBusyId, setWorkshopBusyId] = useState<string | null>(null);
+  const [workshopError, setWorkshopError] = useState<string | null>(null);
+
+  // Steam Workshop Publish sub-view state
+  const [publishingPack, setPublishingPack] = useState<ModGenePack | null>(null);
+  const [pubTitle, setPubTitle] = useState<string>('');
+  const [pubDescription, setPubDescription] = useState<string>('');
+  const [pubChangeNote, setPubChangeNote] = useState<string>('');
+  const [pubVisibility, setPubVisibility] = useState<WorkshopVisibility>('public');
+  const [pubTags, setPubTags] = useState<string[]>(['Gene Pack', 'Custom Morphs']);
+  const [pubPreviewUrl, setPubPreviewUrl] = useState<string | null>(null);
+  const [pubBusy, setPubBusy] = useState<boolean>(false);
+  const [pubResult, setPubResult] = useState<WorkshopPublishResult | null>(null);
 
   // Import tab state
   const [importText, setImportText] = useState<string>('');
@@ -196,28 +244,35 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
     createDefaultGeneDraft(1),
   ]);
   const [activeGeneIdx, setActiveGeneIdx] = useState<number>(0);
+  const [studioDirty, setStudioDirty] = useState<boolean>(false);
   const textureInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeGene = studioGenes[activeGeneIdx] ?? studioGenes[0];
 
-  // Register live PNG mask preview in skinField when activeGene uses a custom_map texture
-  useEffect(() => {
-    if (activeGene.field === 'custom_map' && activeGene.customTexture) {
-      registerGrayscaleMapField(
-        STUDIO_PREVIEW_MAP_ID,
-        activeGene.customTexture.width,
-        activeGene.customTexture.height,
-        new Float32Array(activeGene.customTexture.data)
-      );
-      return () => {
-        unregisterGrayscaleMapField(STUDIO_PREVIEW_MAP_ID);
-      };
+  // Register live PNG mask preview synchronously before MiniSnakeCanvas mounts so initial
+  // render never hits an unregistered map (which would poison globalSkinCache at the initial strength!).
+  const livePreviewMapId = useMemo<string | null>(() => {
+    if (activeGene.field !== 'custom_map' || !activeGene.customTexture) return null;
+    const { width, height, data } = activeGene.customTexture;
+    let hash = 2166136261 ^ width ^ (height << 8);
+    const step = Math.max(1, Math.floor(data.length / 64));
+    for (let i = 0; i < data.length; i += step) {
+      hash = Math.imul(hash ^ Math.round(data[i] * 255), 16777619);
     }
-    unregisterGrayscaleMapField(STUDIO_PREVIEW_MAP_ID);
-    return undefined;
+    const mapId = `${STUDIO_PREVIEW_MAP_ID}_${(hash >>> 0).toString(36)}`;
+    registerGrayscaleMapField(mapId, width, height, new Float32Array(data));
+    return mapId;
   }, [activeGene.field, activeGene.customTexture]);
 
+  useEffect(() => {
+    if (!livePreviewMapId) return undefined;
+    return () => {
+      unregisterGrayscaleMapField(livePreviewMapId);
+    };
+  }, [livePreviewMapId]);
+
   const updateActiveGene = (patch: Partial<StudioGeneDraft>) => {
+    setStudioDirty(true);
     setStudioGenes((prev) =>
       prev.map((g, idx) => (idx === activeGeneIdx ? { ...g, ...patch } : g))
     );
@@ -230,6 +285,7 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
     setStudioVersion('1.0.0');
     setStudioGenes([createDefaultGeneDraft(1)]);
     setActiveGeneIdx(0);
+    setStudioDirty(false);
     setStatusMessage(null);
   };
 
@@ -244,26 +300,29 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         : [createDefaultGeneDraft(1)];
     setStudioGenes(drafts);
     setActiveGeneIdx(0);
+    setStudioDirty(false);
     setStatusMessage(null);
     setTab('studio');
   };
 
   const handleAddGeneToStudio = () => {
     const nextIdx = studioGenes.length + 1;
+    setStudioDirty(true);
     setStudioGenes((prev) => [...prev, createDefaultGeneDraft(nextIdx)]);
     setActiveGeneIdx(studioGenes.length);
   };
 
   const handleRemoveActiveGene = () => {
     if (studioGenes.length <= 1) return;
+    setStudioDirty(true);
     setStudioGenes((prev) => prev.filter((_, idx) => idx !== activeGeneIdx));
     setActiveGeneIdx((prev) => Math.max(0, prev - 1));
   };
 
-  const refreshPacks = () => {
+  const refreshPacks = useCallback(() => {
     setPacks(getInstalledModPacks());
     onPacksChanged?.();
-  };
+  }, [onPacksChanged]);
 
   const sampleInstalled = packs.some((p) => p.packId === SAMPLE_CELESTIAL_PACK.packId);
 
@@ -276,18 +335,6 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         text: `Installed "${res.pack.name}" (${res.pack.loci.length} genes, ${res.pack.synthesisRecipes?.length ?? 0} synthesis recipe). Enable it when starting a New Game!`,
       });
     }
-  };
-
-  const handleUninstall = (packId: string, name: string) => {
-    uninstallModPack(packId, true);
-    if (editingPackId === packId) {
-      resetStudioForNewPack();
-    }
-    refreshPacks();
-    setStatusMessage({
-      kind: 'ok',
-      text: `Removed "${name}". Existing saves keep raw gene IDs safely if you reinstall later.`,
-    });
   };
 
   const handleImportJsonString = (rawText: string) => {
@@ -481,7 +528,13 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
     params.coverage = 0.44;
     params.frequency = activeGene.freq;
     const pal = loc.palette1x;
-    const usesLiveMap = activeGene.field === 'custom_map' && activeGene.customTexture !== null;
+    const usesLiveMap = livePreviewMapId !== null;
+    const effectiveField = usesLiveMap
+      ? 'custom_map'
+      : loc.field1x.field === 'custom_map'
+        ? 'crystal_facets'
+        : loc.field1x.field;
+    const mappedMotif = motifForSkinField(effectiveField);
     return {
       morphKey: `preview-${loc.id}-1x`,
       morphName: loc.name,
@@ -512,9 +565,9 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
           : {}),
       },
       patternRule: {
-        motif: 'facets',
+        motif: mappedMotif.motif,
         weight: 'medium',
-        modifier: 'banded',
+        modifier: mappedMotif.modifier,
         formula: `(${loc.field1x.field.replace('_', ' ')})`,
         glyph: '◆◇◆',
         frequency: activeGene.freq,
@@ -526,21 +579,17 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         params,
         contributions: [
           {
-            field: usesLiveMap
-              ? 'custom_map'
-              : loc.field1x.field === 'custom_map'
-                ? 'crystal_facets'
-                : loc.field1x.field,
+            field: effectiveField,
             operation: loc.field1x.operation,
             strength: loc.field1x.strength,
             frequency: loc.field1x.frequency,
           },
         ],
-        ...(usesLiveMap ? { customMapId: STUDIO_PREVIEW_MAP_ID } : {}),
+        ...(livePreviewMapId ? { customMapId: livePreviewMapId } : {}),
       },
       tags: ['Custom'],
     };
-  }, [studioPackDraft, activeGeneIdx, activeGene]);
+  }, [studioPackDraft, activeGeneIdx, activeGene, livePreviewMapId]);
 
   const studioPreview2x = useMemo<SnakePhenotype>(() => {
     const loc = studioPackDraft.loci[activeGeneIdx] ?? studioPackDraft.loci[0];
@@ -550,7 +599,7 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
     params.coverage = 0.54;
     params.frequency = fld.frequency ?? activeGene.freq;
     params.blush = 0.5;
-    const usesLiveMap = activeGene.field === 'custom_map' && activeGene.customTexture !== null;
+    const usesLiveMap = livePreviewMapId !== null;
     return {
       ...studioPreview1x,
       morphKey: `preview-${loc.id}-2x`,
@@ -586,20 +635,25 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
             frequency: fld.frequency,
           },
         ],
-        ...(usesLiveMap ? { customMapId: STUDIO_PREVIEW_MAP_ID } : {}),
+        ...(livePreviewMapId ? { customMapId: livePreviewMapId } : {}),
       },
     };
-  }, [studioPackDraft, activeGeneIdx, activeGene, studioPreview1x]);
+  }, [studioPackDraft, activeGeneIdx, activeGene, studioPreview1x, livePreviewMapId]);
 
   const handleSaveStudioPack = (openSimulatorAfter = false) => {
     const wasEditing = editingPackId !== null;
-    const res = installModPack(studioPackDraft, true, 'local');
+    const existingPack = editingPackId ? packs.find((p) => p.packId === editingPackId) : null;
+    const draftWithWorkshopId: ModGenePack = existingPack?.workshopId
+      ? { ...studioPackDraft, workshopId: existingPack.workshopId }
+      : studioPackDraft;
+    const res = installModPack(draftWithWorkshopId, true, 'local');
     if (!res.ok) {
       setStatusMessage({ kind: 'err', text: res.errors.join(' ') });
       return;
     }
     refreshPacks();
     setEditingPackId(res.pack.packId);
+    setStudioDirty(false);
     if (openSimulatorAfter) {
       setSimulatingPack(res.pack);
       return;
@@ -609,9 +663,433 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
       kind: 'ok',
       text: wasEditing
         ? `Updated local pack "${res.pack.name}" (${res.pack.loci.length} ${res.pack.loci.length === 1 ? 'gene' : 'genes'}). Live snakes refreshed.`
-        : `Created local pack "${res.pack.name}"! Enable it in New Game or edit it anytime from Installed.`,
+        : `Created local pack "${res.pack.name}"! Enable it in New Game or publish it to Steam Workshop from Installed.`,
     });
   };
+
+  const loadWorkshopCatalog = useCallback(
+    async (sortOverride?: WorkshopSortMode, searchOverride?: string) => {
+      if (!capabilities.workshop) return;
+      setWorkshopLoading(true);
+      setWorkshopError(null);
+      try {
+        const res = await browseSteamWorkshop({
+          page: 1,
+          sort: sortOverride ?? workshopSort,
+          searchText: searchOverride ?? workshopSearch,
+        });
+        if (!res.ok) {
+          setWorkshopError(res.error || 'Could not load Steam Workshop catalog.');
+          setWorkshopItems([]);
+          setWorkshopTotal(0);
+        } else {
+          setWorkshopItems(res.items);
+          setWorkshopTotal(res.totalResults);
+        }
+      } catch (err) {
+        setWorkshopError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setWorkshopLoading(false);
+      }
+    },
+    [capabilities.workshop, workshopSort, workshopSearch]
+  );
+
+  const handleSyncWorkshop = useCallback(async () => {
+    if (!capabilities.workshop) return;
+    setWorkshopSyncing(true);
+    setStatusMessage(null);
+    try {
+      const res = await syncSteamWorkshopSubscribed();
+      if (!res.ok) {
+        setStatusMessage({
+          kind: 'err',
+          text: res.error || 'Failed to sync subscribed Steam Workshop packs.',
+        });
+        return;
+      }
+      const summary = reconcileWorkshopModPacks(res.items, true);
+      refreshPacks();
+      const parts: string[] = [];
+      parts.push(`Synced ${summary.loaded} Workshop ${summary.loaded === 1 ? 'pack' : 'packs'}`);
+      if (summary.downloading > 0) parts.push(`${summary.downloading} downloading in Steam`);
+      if (summary.removed > 0) parts.push(`${summary.removed} unsubscribed removed`);
+      if (summary.errors.length > 0) parts.push(`${summary.errors.length} failed validation`);
+      setStatusMessage({
+        kind: summary.errors.length > 0 ? 'err' : 'ok',
+        text: `${parts.join(' · ')}.`,
+      });
+    } finally {
+      setWorkshopSyncing(false);
+    }
+  }, [capabilities.workshop]);
+
+  useEffect(() => {
+    if (tab === 'workshop' && capabilities.workshop) {
+      void loadWorkshopCatalog();
+    }
+  }, [tab, capabilities.workshop, loadWorkshopCatalog]);
+
+  const handleToggleWorkshopSubscription = async (item: WorkshopCatalogItem) => {
+    setWorkshopBusyId(item.workshopId);
+    setStatusMessage(null);
+    try {
+      const res = item.isSubscribed
+        ? await unsubscribeSteamWorkshopItem(item.workshopId)
+        : await subscribeSteamWorkshopItem(item.workshopId);
+      if (!res.ok) {
+        setStatusMessage({ kind: 'err', text: res.error || 'Steam Workshop action failed.' });
+        return;
+      }
+      setWorkshopItems((prev) =>
+        prev.map((w) =>
+          w.workshopId === item.workshopId ? { ...w, isSubscribed: !item.isSubscribed } : w
+        )
+      );
+      // Immediately reconcile subscribed packs (and kick off download if newly subscribed)
+      const syncRes = await syncSteamWorkshopSubscribed();
+      if (syncRes.ok) {
+        const summary = reconcileWorkshopModPacks(syncRes.items, true);
+        refreshPacks();
+        setStatusMessage({
+          kind: 'ok',
+          text: item.isSubscribed
+            ? `Unsubscribed from "${item.title}".`
+            : summary.downloading > 0
+              ? `Subscribed to "${item.title}"! Steam is downloading it now — click Sync Subscribed once finished.`
+              : `Subscribed and installed "${item.title}"!`,
+        });
+      }
+    } finally {
+      setWorkshopBusyId(null);
+    }
+  };
+
+  const handleUninstallOrUnsubscribe = async (pack: ModGenePack) => {
+    const source = getEffectivePackSource(pack);
+    if (source === 'workshop' && pack.workshopId && capabilities.workshop) {
+      const res = await unsubscribeSteamWorkshopItem(pack.workshopId);
+      if (!res.ok) {
+        setStatusMessage({ kind: 'err', text: res.error || 'Could not unsubscribe on Steam.' });
+        return;
+      }
+    }
+    uninstallModPack(pack.packId, true);
+    if (editingPackId === pack.packId) {
+      resetStudioForNewPack();
+    }
+    refreshPacks();
+    setStatusMessage({
+      kind: 'ok',
+      text:
+        source === 'workshop'
+          ? `Unsubscribed and removed Workshop pack "${pack.name}".`
+          : `Removed "${pack.name}". Existing saves safely ignore missing mod genes.`,
+    });
+  };
+
+  const openPublishPanel = (pack: ModGenePack) => {
+    setPublishingPack(pack);
+    setPubTitle(pack.name);
+    setPubDescription(
+      pack.description ||
+        `Custom Noodle Morphs Gene Pack with ${pack.loci.length} ${pack.loci.length === 1 ? 'gene' : 'genes'}.`
+    );
+    setPubChangeNote(pack.workshopId ? `Updated to v${pack.version}` : 'Initial Steam Workshop release');
+    setPubVisibility('public');
+    const defaultTags = ['Gene Pack', 'Custom Morphs'];
+    if (pack.synthesisRecipes && pack.synthesisRecipes.length > 0) {
+      defaultTags.push('Synthesis');
+    }
+    setPubTags(defaultTags);
+    setPubResult(null);
+    setPubPreviewUrl(renderWorkshopPackPreviewPng(pack));
+  };
+
+  const handlePublishToWorkshop = async () => {
+    if (!publishingPack) return;
+    setPubBusy(true);
+    setPubResult(null);
+    try {
+      const cleanExportPack: ModGenePack = {
+        ...publishingPack,
+        name: pubTitle.trim() || publishingPack.name,
+        description: pubDescription.trim() || publishingPack.description,
+      };
+      const res = await publishPackToSteamWorkshop({
+        existingWorkshopId: publishingPack.workshopId,
+        title: pubTitle.trim(),
+        description: pubDescription.trim(),
+        changeNote: pubChangeNote.trim(),
+        tags: pubTags,
+        visibility: pubVisibility,
+        packJson: exportModPackJson(cleanExportPack),
+        previewPngDataUrl: pubPreviewUrl ?? undefined,
+      });
+      setPubResult(res);
+      if (res.ok && res.workshopId) {
+        const updated = updateLocalPackWorkshopId(publishingPack.packId, res.workshopId, true);
+        if (updated) setPublishingPack(updated);
+        refreshPacks();
+      }
+    } finally {
+      setPubBusy(false);
+    }
+  };
+
+  if (publishingPack) {
+    const isUpdate = Boolean(publishingPack.workshopId);
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="workshop-publish-title"
+        data-testid="workshop-publish-modal"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0D0A08]/88 backdrop-blur-[2px]"
+      >
+        <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-[#1D1814] border border-[#56B8B0]/45 shadow-2xl shadow-black/80 text-[#F5EFE4] overflow-hidden">
+          <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[#D8BC87]/20 bg-[#231D17]">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                disabled={pubBusy}
+                onClick={() => setPublishingPack(null)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#2E2720] hover:bg-[#3A3128] disabled:opacity-50 text-xs font-medium text-[#E6DAC8] cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Packs</span>
+              </button>
+              <div className="min-w-0">
+                <h2
+                  id="workshop-publish-title"
+                  className="font-display text-lg font-semibold text-[#F7F1E5] flex items-center gap-2 truncate"
+                >
+                  <CloudUpload className="w-4 h-4 text-[#7AE0D4] shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {isUpdate ? 'Update Steam Workshop Item' : 'Publish to Steam Workshop'}
+                  </span>
+                </h2>
+                <p className="text-[11px] text-[#B3A490]">
+                  Uploads sandboxed <code>pack.json</code> + auto-rendered 512×512 preview thumbnail.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={pubBusy}
+              aria-label="Close publish panel"
+              onClick={() => setPublishingPack(null)}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[#C93B3B] hover:bg-[#E04B4B] active:bg-[#A82E2E] disabled:opacity-45 text-white border-2 border-[#FFD2CC] shadow-md cursor-pointer transition-colors shrink-0"
+            >
+              <X className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-4 items-start">
+              <div className="space-y-2">
+                <div className="aspect-square rounded-xl overflow-hidden border border-[#D8BC87]/30 bg-[#14110E] flex items-center justify-center">
+                  {pubPreviewUrl ? (
+                    <img
+                      src={pubPreviewUrl}
+                      alt={`${publishingPack.name} Workshop preview`}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon className="w-8 h-8 text-[#7A6E5E]" aria-hidden="true" />
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPubPreviewUrl(renderWorkshopPackPreviewPng(publishingPack))}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#2A231C] hover:bg-[#362D24] border border-[#D8BC87]/25 text-[11px] text-[#DFD3C2] cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  <span>Re-render Preview</span>
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor="pub-title" className="text-xs font-medium text-[#D8BC87]">
+                    Workshop Title
+                  </label>
+                  <input
+                    id="pub-title"
+                    type="text"
+                    maxLength={128}
+                    value={pubTitle}
+                    onChange={(e) => setPubTitle(e.target.value)}
+                    className="w-full rounded-lg bg-[#14110E] border border-[#D8BC87]/25 px-3 py-1.5 text-xs text-[#F7F1E5] focus:outline-none focus:border-[#56B8B0]"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="pub-desc" className="text-xs font-medium text-[#D8BC87]">
+                    Description
+                  </label>
+                  <textarea
+                    id="pub-desc"
+                    rows={3}
+                    maxLength={4000}
+                    value={pubDescription}
+                    onChange={(e) => setPubDescription(e.target.value)}
+                    className="w-full rounded-lg bg-[#14110E] border border-[#D8BC87]/25 px-3 py-1.5 text-xs text-[#F7F1E5] focus:outline-none focus:border-[#56B8B0]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="pub-visibility" className="text-xs font-medium text-[#D8BC87]">
+                      Visibility
+                    </label>
+                    <select
+                      id="pub-visibility"
+                      value={pubVisibility}
+                      onChange={(e) => setPubVisibility(e.target.value as WorkshopVisibility)}
+                      className="w-full rounded-lg bg-[#14110E] border border-[#D8BC87]/25 px-2.5 py-1.5 text-xs text-[#F7F1E5] focus:outline-none focus:border-[#56B8B0]"
+                    >
+                      <option value="public">Public (Everyone)</option>
+                      <option value="friends">Friends Only</option>
+                      <option value="unlisted">Unlisted (Link Only)</option>
+                      <option value="private">Private (Only You)</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="pub-changenote" className="text-xs font-medium text-[#D8BC87]">
+                      Change Note
+                    </label>
+                    <input
+                      id="pub-changenote"
+                      type="text"
+                      maxLength={250}
+                      value={pubChangeNote}
+                      onChange={(e) => setPubChangeNote(e.target.value)}
+                      className="w-full rounded-lg bg-[#14110E] border border-[#D8BC87]/25 px-3 py-1.5 text-xs text-[#F7F1E5] focus:outline-none focus:border-[#56B8B0]"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-[#D8BC87]">Workshop Tags</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {WORKSHOP_TAG_PRESETS.map((tag) => {
+                      const active = pubTags.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() =>
+                            setPubTags((prev) =>
+                              prev.includes(tag)
+                                ? prev.length > 1
+                                  ? prev.filter((t) => t !== tag)
+                                  : prev
+                                : [...prev, tag]
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#1F3A3D] border-[#56B8B0]/60 text-[#A6ECE3]'
+                              : 'bg-[#25201A] border-[#D8BC87]/20 text-[#A89A87] hover:text-[#EFE5D6]'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {pubResult && (
+              <div
+                className={`rounded-xl p-3.5 border text-xs space-y-2 ${
+                  pubResult.ok
+                    ? 'bg-[#192D2A] border-[#56B8B0]/50 text-[#C8F5EF]'
+                    : 'bg-[#331D1A] border-[#D97762]/50 text-[#F6B4A6]'
+                }`}
+              >
+                {pubResult.ok ? (
+                  <>
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {isUpdate ? 'Updated on Steam Workshop!' : 'Published to Steam Workshop!'}{' '}
+                        <code className="font-mono-code text-[11px]">#{pubResult.workshopId}</code>
+                      </span>
+                    </div>
+                    {pubResult.needsToAcceptAgreement && (
+                      <p className="text-[11px] text-[#F7DFA4]">
+                        Steam requires accepting the Steam Workshop Legal Agreement before your item
+                        becomes publicly visible.
+                      </p>
+                    )}
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openSteamWorkshopOverlay({ workshopId: pubResult.workshopId })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#56B8B0] hover:bg-[#6CCAC2] text-[#102022] text-xs font-semibold cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>View in Steam Overlay</span>
+                      </button>
+                      {pubResult.needsToAcceptAgreement && (
+                        <button
+                          type="button"
+                          onClick={() => void openSteamWorkshopOverlay({ legalAgreement: true })}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D9A754] hover:bg-[#E7BA6E] text-[#1C140A] text-xs font-semibold cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Accept Steam Agreement</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{pubResult.error || 'Workshop upload failed.'}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#D8BC87]/15">
+              <div className="text-[11px] text-[#9E8F7B]">
+                {publishingPack.workshopId
+                  ? `Linked Workshop ID: #${publishingPack.workshopId}`
+                  : 'Creates a new Steam Workshop item under your Steam account.'}
+              </div>
+              <button
+                type="button"
+                disabled={pubBusy || pubTitle.trim().length < 2}
+                data-testid="confirm-workshop-publish-btn"
+                onClick={() => void handlePublishToWorkshop()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#56B8B0] hover:bg-[#6CCAC2] disabled:opacity-50 text-xs font-semibold text-[#102022] cursor-pointer"
+              >
+                {pubBusy ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <span>Uploading…</span>
+                  </>
+                ) : (
+                  <>
+                    <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isUpdate ? 'Push Workshop Update' : 'Publish to Steam Workshop'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (simulatingPack) {
     return (
@@ -654,9 +1132,9 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
               type="button"
               aria-label="Close pack simulator"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-[#C2B4A1] hover:text-[#F7F1E5] hover:bg-[#322A22] cursor-pointer"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[#C93B3B] hover:bg-[#E04B4B] active:bg-[#A82E2E] text-white border-2 border-[#FFD2CC] shadow-md cursor-pointer transition-colors shrink-0"
             >
-              <X className="w-4 h-4" aria-hidden="true" />
+              <X className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
             </button>
           </div>
 
@@ -676,7 +1154,11 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
       data-testid="mod-packs-modal"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0D0A08]/85 backdrop-blur-[2px]"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target !== e.currentTarget) return;
+        const hasUnsavedWork =
+          studioDirty || (tab === 'import' && importText.trim().length > 0);
+        if (hasUnsavedWork) return;
+        onClose();
       }}
     >
       <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-[#1D1814] border border-[#56B8B0]/40 shadow-2xl shadow-black/80 text-[#F5EFE4] overflow-hidden">
@@ -697,24 +1179,31 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
             type="button"
             aria-label="Close gene packs manager"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[#C2B4A1] hover:text-[#F7F1E5] hover:bg-[#322A22] cursor-pointer"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[#C93B3B] hover:bg-[#E04B4B] active:bg-[#A82E2E] text-white border-2 border-[#FFD2CC] shadow-md cursor-pointer transition-colors shrink-0"
           >
-            <X className="w-4 h-4" aria-hidden="true" />
+            <X className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="flex items-center gap-1.5 px-5 py-2.5 border-b border-[#D8BC87]/15 bg-[#191511]">
+        <div className="flex items-center gap-1.5 px-5 py-2.5 border-b border-[#D8BC87]/15 bg-[#191511] flex-wrap">
           {(
             [
-              { id: 'installed', label: `Installed (${packs.length})`, icon: Package },
-              { id: 'import', label: 'Import JSON', icon: Upload },
+              { id: 'installed' as const, label: `Installed (${packs.length})`, icon: Package },
+              ...(capabilities.isDesktop
+                ? [{ id: 'workshop' as const, label: 'Steam Workshop', icon: Globe }]
+                : []),
+              { id: 'import' as const, label: 'Import JSON', icon: Upload },
               {
-                id: 'studio',
-                label: editingPackId ? 'Gene Studio (Editing)' : 'Gene Studio',
+                id: 'studio' as const,
+                label: studioDirty
+                  ? 'Gene Studio • Unsaved'
+                  : editingPackId
+                    ? 'Gene Studio (Editing)'
+                    : 'Gene Studio',
                 icon: Wand2,
               },
-            ] as const
+            ]
           ).map((t) => {
             const Icon = t.icon;
             return (
@@ -888,6 +1377,29 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                                 <span>Edit</span>
                               </button>
                             )}
+                            {isLocal && capabilities.workshop && (
+                              <button
+                                type="button"
+                                data-testid={`publish-pack-${pack.packId}`}
+                                onClick={() => openPublishPanel(pack)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1F3A3D] hover:bg-[#294B4F] border border-[#56B8B0]/50 text-[11px] font-semibold text-[#A6ECE3] cursor-pointer"
+                              >
+                                <CloudUpload className="w-3 h-3" aria-hidden="true" />
+                                <span>{pack.workshopId ? 'Update Workshop' : 'Publish'}</span>
+                              </button>
+                            )}
+                            {source === 'workshop' && pack.workshopId && capabilities.workshop && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void openSteamWorkshopOverlay({ workshopId: pack.workshopId })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#23333A] hover:bg-[#2C4048] border border-[#56B8B0]/35 text-[11px] text-[#BEEFF0] cursor-pointer"
+                              >
+                                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                <span>Steam</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() =>
@@ -901,9 +1413,13 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                             <button
                               type="button"
                               data-testid={`uninstall-pack-${pack.packId}`}
-                              onClick={() => handleUninstall(pack.packId, pack.name)}
+                              onClick={() => void handleUninstallOrUnsubscribe(pack)}
                               className="p-1.5 rounded-lg text-[#C98977] hover:text-[#F5B4A3] hover:bg-[#35221C] cursor-pointer"
-                              title={`Remove ${pack.name}`}
+                              title={
+                                source === 'workshop'
+                                  ? `Unsubscribe ${pack.name}`
+                                  : `Remove ${pack.name}`
+                              }
                             >
                               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
@@ -951,6 +1467,216 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                 </div>
               )}
             </>
+          )}
+
+          {tab === 'workshop' && (
+            <div className="space-y-4">
+              {!capabilities.workshop ? (
+                <div className="rounded-xl bg-[#241E18] border border-[#D8BC87]/25 p-6 text-center space-y-2">
+                  <Globe className="w-7 h-7 text-[#9E8F7B] mx-auto" aria-hidden="true" />
+                  <p className="text-sm font-semibold text-[#EFE5D6]">
+                    Steam Client Not Connected
+                  </p>
+                  <p className="text-xs text-[#A89A87] max-w-md mx-auto">
+                    Launch Noodle Morphs while signed into Steam to browse, subscribe, sync, and
+                    publish Community Gene Packs on Steam Workshop. You can still design, import,
+                    and export JSON packs offline.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* Top Workshop Sync & Overlay Action Bar */}
+                  <div className="rounded-xl bg-[#1A292C] border border-[#56B8B0]/35 p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-semibold text-[#A6ECE3] flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Steam Workshop Community Gene Packs</span>
+                      </div>
+                      <p className="text-[11px] text-[#B8D2CF]">
+                        Subscribed packs are validated safely (zero executable code) and load
+                        automatically on launch.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={workshopSyncing}
+                        data-testid="workshop-sync-btn"
+                        onClick={() => void handleSyncWorkshop()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#56B8B0] hover:bg-[#6CCAC2] disabled:opacity-50 text-xs font-semibold text-[#102022] cursor-pointer"
+                      >
+                        {workshopSyncing ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>Sync Subscribed</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openSteamWorkshopOverlay()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#24373A] hover:bg-[#2E464A] border border-[#56B8B0]/35 text-[11px] font-medium text-[#D5F6F2] cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Open in Steam</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Search & Sort Controls */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void loadWorkshopCatalog(workshopSort, workshopSearch);
+                    }}
+                    className="flex flex-wrap items-center gap-2"
+                  >
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search
+                        className="w-3.5 h-3.5 text-[#9E8F7B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        value={workshopSearch}
+                        onChange={(e) => setWorkshopSearch(e.target.value)}
+                        placeholder="Search community gene packs…"
+                        className="w-full rounded-lg bg-[#14110E] border border-[#D8BC87]/25 pl-8 pr-3 py-1.5 text-xs text-[#F7F1E5] placeholder:text-[#75685A] focus:outline-none focus:border-[#56B8B0]"
+                      />
+                    </div>
+                    <select
+                      aria-label="Sort Steam Workshop packs"
+                      value={workshopSort}
+                      onChange={(e) => {
+                        const nextSort = e.target.value as WorkshopSortMode;
+                        setWorkshopSort(nextSort);
+                        void loadWorkshopCatalog(nextSort, workshopSearch);
+                      }}
+                      className="rounded-lg bg-[#14110E] border border-[#D8BC87]/25 px-2.5 py-1.5 text-xs text-[#F7F1E5] focus:outline-none focus:border-[#56B8B0]"
+                    >
+                      <option value="popular">Most Popular</option>
+                      <option value="trend">Trending</option>
+                      <option value="recent">Most Recent</option>
+                      <option value="subscribed">Most Subscribed</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={workshopLoading}
+                      className="px-3 py-1.5 rounded-lg bg-[#2D261F] hover:bg-[#3A3128] border border-[#D8BC87]/25 text-xs font-medium text-[#EFE5D6] cursor-pointer"
+                    >
+                      Search
+                    </button>
+                  </form>
+
+                  {workshopError && (
+                    <div className="rounded-xl bg-[#331D1A] border border-[#D97762]/45 p-3 text-xs text-[#F6B4A6] flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{workshopError}</span>
+                    </div>
+                  )}
+
+                  {workshopLoading ? (
+                    <div className="rounded-xl bg-[#241E18] border border-[#D8BC87]/18 p-10 text-center text-xs text-[#B3A490] flex items-center justify-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#7AE0D4]" aria-hidden="true" />
+                      <span>Loading Steam Workshop catalog…</span>
+                    </div>
+                  ) : workshopItems.length === 0 ? (
+                    <div className="rounded-xl bg-[#241E18] border border-[#D8BC87]/18 p-8 text-center space-y-2">
+                      <p className="text-sm text-[#DFD3C2] font-medium">
+                        No Workshop Gene Packs found yet.
+                      </p>
+                      <p className="text-xs text-[#9E8F7B]">
+                        Be the first to share a creation! Design a pack in{' '}
+                        <strong>Gene Studio</strong> and click <strong>Publish</strong> from the
+                        Installed tab.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="text-[11px] text-[#9E8F7B]">
+                        Showing {workshopItems.length} of {workshopTotal} Workshop{' '}
+                        {workshopTotal === 1 ? 'pack' : 'packs'}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {workshopItems.map((item) => {
+                          const busy = workshopBusyId === item.workshopId;
+                          return (
+                            <article
+                              key={item.workshopId}
+                              className="rounded-xl bg-[#241E18] border border-[#D8BC87]/22 overflow-hidden flex flex-col"
+                            >
+                              {item.previewUrl && (
+                                <div className="h-32 bg-[#14110E] border-b border-[#D8BC87]/15 overflow-hidden">
+                                  <img
+                                    src={item.previewUrl}
+                                    alt={item.title}
+                                    className="w-full h-full object-cover"
+                                    loading="lazy"
+                                  />
+                                </div>
+                              )}
+                              <div className="p-3.5 flex-1 flex flex-col gap-2">
+                                <div className="flex items-start justify-between gap-2">
+                                  <h3 className="font-display text-sm font-semibold text-[#F7F1E5] leading-snug">
+                                    {item.title}
+                                  </h3>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void openSteamWorkshopOverlay({
+                                        workshopId: item.workshopId,
+                                      })
+                                    }
+                                    title="Open in Steam Overlay"
+                                    className="p-1 rounded text-[#A89A87] hover:text-[#9EE8DE] cursor-pointer shrink-0"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </button>
+                                </div>
+                                <p className="text-[11px] text-[#B8AA97] line-clamp-2 flex-1">
+                                  {item.description || 'Community Ball Python Gene Pack.'}
+                                </p>
+                                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#D8BC87]/12">
+                                  <div className="flex items-center gap-3 text-[11px] text-[#9E8F7B]">
+                                    <span className="inline-flex items-center gap-1">
+                                      <ThumbsUp className="w-3 h-3" aria-hidden="true" />
+                                      {item.upvotes}
+                                    </span>
+                                    <span className="inline-flex items-center gap-1">
+                                      <Users className="w-3 h-3" aria-hidden="true" />
+                                      {item.subscriptions}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleToggleWorkshopSubscription(item)}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                                      item.isSubscribed
+                                        ? 'bg-[#253B38] hover:bg-[#3A2320] text-[#9EE8DE] hover:text-[#F5B4A3] border border-[#56B8B0]/45'
+                                        : 'bg-[#56B8B0] hover:bg-[#6CCAC2] text-[#102022]'
+                                    }`}
+                                  >
+                                    {busy ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                    ) : item.isSubscribed ? (
+                                      <Check className="w-3 h-3" aria-hidden="true" />
+                                    ) : (
+                                      <Plus className="w-3 h-3" aria-hidden="true" />
+                                    )}
+                                    <span>{item.isSubscribed ? 'Subscribed' : 'Subscribe'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           )}
 
           {tab === 'import' && (
@@ -1168,7 +1894,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                   <input
                     type="text"
                     value={studioPackName}
-                    onChange={(e) => setStudioPackName(e.target.value)}
+                    onChange={(e) => {
+                      setStudioDirty(true);
+                      setStudioPackName(e.target.value);
+                    }}
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 text-[#F5EFE4]"
                   />
                 </label>
@@ -1177,7 +1906,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                   <input
                     type="text"
                     value={studioAuthor}
-                    onChange={(e) => setStudioAuthor(e.target.value)}
+                    onChange={(e) => {
+                      setStudioDirty(true);
+                      setStudioAuthor(e.target.value);
+                    }}
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 text-[#F5EFE4]"
                   />
                 </label>
@@ -1186,7 +1918,10 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                   <input
                     type="text"
                     value={studioVersion}
-                    onChange={(e) => setStudioVersion(e.target.value)}
+                    onChange={(e) => {
+                      setStudioDirty(true);
+                      setStudioVersion(e.target.value);
+                    }}
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 text-[#F5EFE4]"
                   />
                 </label>

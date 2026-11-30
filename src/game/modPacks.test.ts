@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
 import { ContentFlag, createGameConfigForMode } from './contentFlags';
 import { buildJeanPoolOffers, getMissingLoci } from './economy';
 import {
@@ -17,8 +21,11 @@ import {
   getInstalledModPack,
   installModPack,
   makeModLocusId,
+  type ModGenePack,
+  reconcileWorkshopModPacks,
   SAMPLE_CELESTIAL_PACK,
   uninstallModPack,
+  updateLocalPackWorkshopId,
   validateModGenePack,
 } from './modPacks';
 import { synthesizeSkinBuffer } from './skinField';
@@ -377,6 +384,251 @@ test('applySimulatorSynthesis consumes ingredients and enables synthesized resul
   assert.deepEqual(coreRes.genotype.magma, [0, 0]);
   assert.deepEqual(coreRes.genotype.tidal, [0, 0]);
   assert.deepEqual(coreRes.genotype.obsidian, [1, 0]);
+
+  clearInstalledModPacks(false);
+});
+
+test('reconcileWorkshopModPacks syncs subscribed packs, protects local/imported packs, and prunes unsubscribed Workshop packs', () => {
+  clearInstalledModPacks(false);
+
+  // Install a local editable pack and an imported read-only pack
+  const localPack = {
+    ...SAMPLE_CELESTIAL_PACK,
+    packId: 'my_creator_pack',
+    name: 'My Creator Pack',
+    workshopId: undefined,
+  };
+  const importedPack = {
+    ...SAMPLE_CELESTIAL_PACK,
+    packId: 'friend_json_pack',
+    name: 'Friend JSON Pack',
+    workshopId: undefined,
+  };
+  installModPack(localPack, false, 'local');
+  installModPack(importedPack, false, 'imported');
+  updateLocalPackWorkshopId('my_creator_pack', '999000111', false);
+  assert.equal(getInstalledModPack('my_creator_pack')?.workshopId, '999000111');
+
+  const workshopPackA = {
+    ...SAMPLE_CELESTIAL_PACK,
+    packId: 'community_aurora',
+    name: 'Community Aurora',
+  };
+
+  // Sync 1: valid subscribed pack + downloading item + malformed JSON + creator's own subscribed item
+  const s1 = reconcileWorkshopModPacks(
+    [
+      {
+        workshopId: '100001',
+        installed: true,
+        packJson: exportModPackJson(workshopPackA),
+      },
+      {
+        workshopId: '100002',
+        installed: false,
+        downloading: true,
+        packJson: null,
+      },
+      {
+        workshopId: '100003',
+        installed: true,
+        packJson: '{not valid json',
+      },
+      {
+        // Creator subscribed to their own published pack -> must NOT overwrite local editable source!
+        workshopId: '999000111',
+        installed: true,
+        packJson: exportModPackJson(localPack),
+      },
+    ],
+    false
+  );
+
+  assert.equal(s1.loaded, 2);
+  assert.equal(s1.downloading, 1);
+  assert.equal(s1.errors.length, 1);
+  assert.equal(s1.removed, 0);
+  assert.equal(getInstalledModPack('community_aurora')?.source, 'workshop');
+  assert.equal(getInstalledModPack('community_aurora')?.workshopId, '100001');
+  assert.equal(getInstalledModPack('my_creator_pack')?.source, 'local');
+  assert.equal(getInstalledModPack('friend_json_pack')?.source, 'imported');
+
+  // Sync 2: user unsubscribed from 100001 -> pruned automatically while local & imported remain intact
+  const s2 = reconcileWorkshopModPacks([], false);
+  assert.equal(s2.removed, 1);
+  assert.equal(getInstalledModPack('community_aurora'), undefined);
+  assert.ok(getInstalledModPack('my_creator_pack'));
+  assert.ok(getInstalledModPack('friend_json_pack'));
+
+  clearInstalledModPacks(false);
+});
+
+test('Electron workshopManager stages UGC packs cleanly, enforces safety caps, and maps Steam catalog', async () => {
+  const req = createRequire(import.meta.url);
+  const { createWorkshopManager, sanitizeWorkshopId } = req('../../electron/workshopManager.cjs');
+
+  assert.equal(sanitizeWorkshopId('1234567890'), '1234567890');
+  assert.equal(sanitizeWorkshopId('bad_id!'), null);
+
+  const subDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noodle-morphs-sub-test-'));
+  try {
+    const sampleJson = exportModPackJson(SAMPLE_CELESTIAL_PACK);
+    fs.writeFileSync(path.join(subDir, 'pack.json'), sampleJson, 'utf8');
+
+    const capturedUpdates: Array<Record<string, unknown>> = [];
+    const openedUrls: string[] = [];
+    const mockSteam = {
+      utils: { getAppId: () => 1529670 },
+      overlay: { activateToWebPage: (u: string) => openedUrls.push(u) },
+      workshop: {
+        getSubscribedItems: () => [BigInt('555111222')],
+        state: () => 1 | 4, // Subscribed + Installed
+        installInfo: () => ({ folder: subDir, sizeOnDisk: BigInt(sampleJson.length), timestamp: 1700000000 }),
+        download: () => true,
+        subscribe: async () => {},
+        unsubscribe: async () => {},
+        createItem: async () => ({ itemId: BigInt('888777666'), needsToAcceptAgreement: true }),
+        updateItem: async (itemId: bigint, details: Record<string, unknown>) => {
+          // Verify staged pack.json and preview.png exist during updateItem call
+          const contentPath = String(details.contentPath);
+          assert.ok(fs.existsSync(path.join(contentPath, 'pack.json')));
+          if (details.previewPath) {
+            assert.ok(fs.existsSync(String(details.previewPath)));
+          }
+          capturedUpdates.push({ itemId: itemId.toString(), ...details });
+          return { itemId, needsToAcceptAgreement: true };
+        },
+        getAllItems: async () => ({
+          totalResults: 1,
+          returnedResults: 1,
+          wasCached: false,
+          items: [
+            {
+              publishedFileId: BigInt('555111222'),
+              title: 'Celestial Morphs',
+              description: 'Cosmic genes',
+              owner: { steamId64: BigInt('76561198000000000') },
+              timeCreated: 1700000000,
+              timeUpdated: 1700000100,
+              tags: ['Gene Pack'],
+              numUpvotes: 42,
+              numDownvotes: 1,
+              previewUrl: 'https://steamuserimages-a.akamaihd.net/preview.png',
+              url: 'https://steamcommunity.com/sharedfiles/filedetails/?id=555111222',
+              statistics: { numSubscriptions: BigInt(128) },
+            },
+          ],
+        }),
+      },
+    };
+
+    const mgr = createWorkshopManager({
+      getSteamClient: () => mockSteam,
+      getAppId: () => 1529670,
+    });
+
+    // 1. Sync subscribed packs reads pack.json safely
+    const synced = await mgr.syncSubscribedPacks();
+    assert.equal(synced.ok, true);
+    assert.equal(synced.items.length, 1);
+    assert.equal(synced.items[0].workshopId, '555111222');
+    assert.equal(synced.items[0].packJson, sampleJson);
+
+    // 2. Browse catalog maps BigInts cleanly and marks isSubscribed
+    const catalog = await mgr.browseWorkshop({ page: 1, sort: 'popular', searchText: 'celestial' });
+    assert.equal(catalog.ok, true);
+    assert.equal(catalog.items.length, 1);
+    assert.equal(catalog.items[0].isSubscribed, true);
+    assert.equal(catalog.items[0].subscriptions, 128);
+
+    // 3. Publish stages pack.json + preview PNG, surfaces needsToAcceptAgreement, and cleans temp dir
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const pub = await mgr.publishPack({
+      title: 'Celestial Morphs',
+      description: 'Cosmic ball python genes',
+      tags: ['Gene Pack', 'Synthesis'],
+      visibility: 'public',
+      packJson: sampleJson,
+      previewPngDataUrl: tinyPng,
+    });
+    assert.equal(pub.ok, true);
+    assert.equal(pub.workshopId, '888777666');
+    assert.equal(pub.needsToAcceptAgreement, true);
+    assert.equal(capturedUpdates.length, 1);
+    assert.equal(
+      fs.existsSync(String(capturedUpdates[0].contentPath)),
+      false,
+      'Temp staging directory must be cleaned up after publish'
+    );
+
+    // 4. Overlay opens strictly Steam Community URLs
+    const ov = mgr.openWorkshopOverlay({ workshopId: '888777666' });
+    assert.equal(ov.ok, true);
+    assert.equal(openedUrls[0], 'https://steamcommunity.com/sharedfiles/filedetails/?id=888777666');
+  } finally {
+    fs.rmSync(subDir, { recursive: true, force: true });
+  }
+});
+
+test('Custom Gene Studio mod loci derive matching head motifs and base-faithful headBlush', () => {
+  clearInstalledModPacks(false);
+  const gtpPack: ModGenePack = {
+    schemaVersion: 1,
+    packId: 'local_green_tree_python',
+    name: 'Green Tree Python',
+    author: 'Tester',
+    version: '1.0.0',
+    description: 'Emerald green base with white speckling.',
+    source: 'local',
+    loci: [
+      {
+        id: 'gtp',
+        name: 'Green Tree Python',
+        mode: 'dominant',
+        shortCode: 'GTP',
+        description: 'Green with white speckles',
+        visualEffect: 'Speckled green coat',
+        rarityWeight: 2.2,
+        tags: ['Color', 'Pattern', 'Custom'],
+        palette1x: {
+          base: '#2E8B3C',
+          patternPrimary: '#F4F8F5',
+          pigmentWeight: 0.82,
+        },
+        field1x: {
+          field: 'speckled_granite',
+          operation: 'blend',
+          strength: 1.0,
+          frequency: 1.4,
+          paramOverrides: { coverage: 0.44 },
+        },
+      },
+    ],
+  };
+
+  installModPack(gtpPack, false);
+  const fullId = makeModLocusId(gtpPack.packId, 'gtp');
+  const pheno = evaluatePhenotype(createWildTypeGenotype(), 0.5, { [fullId]: [1, 0] });
+
+  // Motif must match speckled_granite -> mosaic (NOT classic ball python alien_heads!)
+  assert.equal(pheno.patternRule.motif, 'mosaic');
+  assert.equal(pheno.patternRule.modifier, 'speckled');
+  assert.equal(pheno.patternRule.isCustomPattern, true);
+
+  // Head blush must derive from green base (green channel clearly dominant over red/blue, not brown!)
+  const hb = pheno.palette.headBlush.replace('#', '');
+  const hbR = parseInt(hb.slice(0, 2), 16);
+  const hbG = parseInt(hb.slice(2, 4), 16);
+  const hbB = parseInt(hb.slice(4, 6), 16);
+  assert.ok(hbG > hbR + 40 && hbG > hbB + 40, `Expected green headBlush, got ${pheno.palette.headBlush}`);
+
+  // Solo custom white patternPrimary should remain bright white (not muddied to dark gray)
+  const pp = pheno.palette.patternPrimary.replace('#', '');
+  const ppLum =
+    0.299 * parseInt(pp.slice(0, 2), 16) +
+    0.587 * parseInt(pp.slice(2, 4), 16) +
+    0.114 * parseInt(pp.slice(4, 6), 16);
+  assert.ok(ppLum > 220, `Expected bright white patternPrimary, got ${pheno.palette.patternPrimary}`);
 
   clearInstalledModPacks(false);
 });

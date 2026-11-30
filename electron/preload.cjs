@@ -15,6 +15,13 @@ contextBridge.exposeInMainWorld('noodleMorphsDesktop', {
     ipcRenderer.invoke('desktop:steam-set-rich-presence', payload),
   steamShowFloatingTextInput: (rect) =>
     ipcRenderer.invoke('desktop:steam-show-text-input', rect),
+  workshopSyncSubscribed: () => ipcRenderer.invoke('desktop:workshop-sync-subscribed'),
+  workshopBrowse: (opts) => ipcRenderer.invoke('desktop:workshop-browse', opts),
+  workshopSubscribe: (workshopId) => ipcRenderer.invoke('desktop:workshop-subscribe', workshopId),
+  workshopUnsubscribe: (workshopId) =>
+    ipcRenderer.invoke('desktop:workshop-unsubscribe', workshopId),
+  workshopPublishPack: (payload) => ipcRenderer.invoke('desktop:workshop-publish', payload),
+  workshopOpenOverlay: (opts) => ipcRenderer.invoke('desktop:workshop-open-overlay', opts),
   setTargetFps: (fps) => ipcRenderer.send('desktop:set-target-fps', fps),
   setOverlayKeepAlive: (active) => ipcRenderer.send('desktop:set-overlay-keepalive', active),
   onAppSuspend: (listener) => {

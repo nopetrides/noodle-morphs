@@ -134,9 +134,9 @@ export function SnakeInspectorCard({
           type="button"
           onClick={onClose}
           aria-label="Close snake inspector"
-          className="p-1.5 rounded-lg text-[#B5A592] hover:text-[#F5EFE4] hover:bg-[#2E261F] cursor-pointer"
+          className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[#C93B3B] hover:bg-[#E04B4B] active:bg-[#A82E2E] text-white border-2 border-[#FFD2CC] shadow-md cursor-pointer transition-colors shrink-0"
         >
-          <X className="w-4 h-4" />
+          <X className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
         </button>
       </div>
 

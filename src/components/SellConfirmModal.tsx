@@ -52,9 +52,9 @@ export function SellConfirmModal({
             type="button"
             onClick={onCancel}
             aria-label="Cancel sale"
-            className="p-1.5 rounded-lg text-[#BFB19E] hover:text-[#F5EFE4] hover:bg-[#2C241D] cursor-pointer"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[#C93B3B] hover:bg-[#E04B4B] active:bg-[#A82E2E] text-white border-2 border-[#FFD2CC] shadow-md cursor-pointer transition-colors shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
           </button>
         </div>
 

@@ -601,10 +601,11 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
             </div>
             <button
               type="button"
+              aria-label="Close live combo simulator"
               onClick={() => setShowSimulator(false)}
-              className="p-1.5 rounded-lg text-[#C2B4A1] hover:text-[#F7F1E5] hover:bg-[#322A22] cursor-pointer"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[#C93B3B] hover:bg-[#E04B4B] active:bg-[#A82E2E] text-white border-2 border-[#FFD2CC] shadow-md cursor-pointer transition-colors shrink-0"
             >
-              <X className="w-4 h-4" aria-hidden="true" />
+              <X className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
             </button>
           </div>
           <div className="flex-1 overflow-y-auto p-5">
@@ -687,10 +688,10 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
               type="button"
               aria-label="Close dev gene editor"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-[#C2B4A1] hover:text-[#F7F1E5] hover:bg-[#322A22] cursor-pointer"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[#C93B3B] hover:bg-[#E04B4B] active:bg-[#A82E2E] text-white border-2 border-[#FFD2CC] shadow-md cursor-pointer transition-colors shrink-0"
               title="Close editor (play/test in game; unsaved edits revert)"
             >
-              <X className="w-4 h-4" aria-hidden="true" />
+              <X className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
             </button>
           </div>
         </div>

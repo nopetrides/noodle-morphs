@@ -737,6 +737,20 @@ function renderDorsalSheen(
   ctx.restore();
 }
 
+function hexLuminance(hex: string): number {
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+      : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return 128;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
 function renderHeadDetails(
   ctx: CanvasRenderingContext2D,
   spine: SnakeSpine,
@@ -1025,6 +1039,33 @@ function renderHeadDetails(
           ctx.moveTo(xForS(0.22), 0);
           ctx.lineTo(xForS(0.82), 0);
           ctx.stroke();
+        } else if (motif === 'mosaic') {
+          // Speckled / granite / mosaic / custom-map skull: keeps palette.base as the dominant head coat
+          // with soft crown blush and scattered crisp speckles in palette.patternPrimary (never floods the skull!)
+          ctx.fillStyle = colorWithAlpha(palette.headBlush, 0.28);
+          ctx.beginPath();
+          ctx.ellipse(xForS(0.32), 0, headLen * 0.2, maxHalfW * 0.42, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          const speckles: ReadonlyArray<[number, number, number, number]> = [
+            [0.14, -0.34, 0.048, 0.082],
+            [0.18, 0.28, 0.044, 0.074],
+            [0.26, -0.1, 0.052, 0.088],
+            [0.3, 0.46, 0.042, 0.07],
+            [0.36, -0.44, 0.044, 0.072],
+            [0.42, 0.14, 0.046, 0.078],
+            [0.48, -0.22, 0.04, 0.068],
+            [0.54, 0.34, 0.036, 0.062],
+            [0.64, -0.16, 0.034, 0.056],
+            [0.72, 0.18, 0.032, 0.052],
+            [0.78, -0.04, 0.03, 0.05],
+          ];
+          ctx.fillStyle = colorWithAlpha(palette.patternPrimary, 0.82);
+          for (const [spS, spY, rxF, ryF] of speckles) {
+            ctx.beginPath();
+            ctx.ellipse(xForS(spS), spY * maxHalfW, headLen * rxF, maxHalfW * ryF, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
         } else if (isDenim) {
           // The Jean Pool Denim mascot: indigo skull with golden-copper jeans top-stitching along cheeks
           const stitchColor = palette.accentColor ?? '#E8A849';
@@ -1039,6 +1080,49 @@ function renderHeadDetails(
             ctx.stroke();
           }
           ctx.restore();
+        } else if (
+          phenotype.isCustomMorph &&
+          hexLuminance(palette.patternPrimary) > hexLuminance(palette.base) + 28
+        ) {
+          // Custom morph with a light pattern color on a darker/saturated base (e.g. white markings on green/navy):
+          // keep the skull base-dominant instead of flooding it with light patternPrimary, and render clean accents.
+          const subtleShade = ctx.createLinearGradient(xForS(-0.02), 0, xForS(0.18), 0);
+          subtleShade.addColorStop(0, colorWithAlpha(palette.outline, 0));
+          subtleShade.addColorStop(1, colorWithAlpha(palette.outline, 0.22));
+          ctx.fillStyle = subtleShade;
+          ctx.fillRect(-headLen * 0.06, -maxHalfW * 1.2, headLen * 1.2, maxHalfW * 2.4);
+
+          const accentGrad = ctx.createLinearGradient(xForS(-0.02), 0, xForS(0.16), 0);
+          accentGrad.addColorStop(0, colorWithAlpha(palette.patternPrimary, 0));
+          accentGrad.addColorStop(1, colorWithAlpha(palette.patternPrimary, 0.78));
+          ctx.strokeStyle = accentGrad;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = maxHalfW * 0.16;
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(xForS(0.02), side * wForS(0) * 0.66);
+            ctx.bezierCurveTo(
+              xForS(0.12),
+              side * maxHalfW * 0.8,
+              xForS(0.38),
+              side * maxHalfW * 0.78,
+              eyeX,
+              side * eyeSocketW * 0.72
+            );
+            ctx.quadraticCurveTo(
+              xForS(0.76),
+              side * wForS(0.76) * 0.56,
+              xForS(0.9),
+              side * wForS(0.9) * 0.3
+            );
+            ctx.stroke();
+          }
+
+          ctx.fillStyle = colorWithAlpha(palette.headBlush, 0.36);
+          ctx.beginPath();
+          ctx.ellipse(xForS(0.3), 0, headLen * 0.18, maxHalfW * 0.36, 0, 0, Math.PI * 2);
+          ctx.fill();
         } else {
           // Classic & Real-World Ball Python head patterning:
           // Feathered dark lateral skull base frame + luminous Neck -> Cheek -> Eye -> Nose V-stripes + crown spearhead

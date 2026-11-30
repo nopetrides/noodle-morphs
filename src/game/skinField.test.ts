@@ -4,7 +4,15 @@ import {
   createWildTypeGenotype,
   deriveSkinPhenotypeSpec,
   evaluatePhenotype,
+  LOCI_ORDER,
+  LOCUS_DEFINITIONS,
 } from './genetics';
+import {
+  clearInstalledModPacks,
+  installModPack,
+  makeModLocusId,
+  type ModGenePack,
+} from './modPacks';
 import {
   SKIN_GENERATOR_VERSION,
   createDefaultSkinFieldParams,
@@ -568,4 +576,99 @@ test('Balanced pigment vs shape weighting: Albino Sunset, 8-Ball Tri-Stripe, 1x 
     if (Math.abs(mA - mB) > 0.4) pieSpatialDiff++;
   }
   assert.ok(pieSpatialDiff >= 8, `Piebald white regions should vary spatially across seeds (got ${pieSpatialDiff}/40)`);
+});
+
+test('Pairwise 1-gene + every-other-gene pixel-exactness check (custom blend gene x all 74 loci)', () => {
+  const seed = 0.42;
+  const W = 48;
+  const H = 12;
+
+  const meanRgbDiff = (a: Uint8ClampedArray, b: Uint8ClampedArray): number => {
+    let sum = 0;
+    const pixels = a.length / 4;
+    for (let i = 0; i < a.length; i += 4) {
+      sum +=
+        (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])) / 3;
+    }
+    return sum / pixels;
+  };
+
+  clearInstalledModPacks(false);
+  const gtpPack: ModGenePack = {
+    schemaVersion: 1,
+    packId: 'test_pairwise_gtp',
+    name: 'Green Tree Python Test',
+    author: 'Test',
+    version: '1.0.0',
+    description: 'Pairwise interaction benchmark',
+    source: 'local',
+    loci: [
+      {
+        id: 'gtp',
+        name: 'Green Tree Python',
+        mode: 'dominant',
+        shortCode: 'GTP',
+        description: 'Emerald green with white speckling',
+        visualEffect: 'Speckled green',
+        rarityWeight: 2.2,
+        tags: ['Color', 'Pattern', 'Custom'],
+        palette1x: {
+          base: '#2E8B3C',
+          patternPrimary: '#F4F8F5',
+          pigmentWeight: 0.82,
+        },
+        field1x: {
+          field: 'speckled_granite',
+          operation: 'blend',
+          strength: 1.0,
+          frequency: 1.4,
+          paramOverrides: { coverage: 0.44 },
+        },
+      },
+    ],
+  };
+
+  installModPack(gtpPack, false);
+  try {
+    const gtpId = makeModLocusId(gtpPack.packId, 'gtp');
+    const gtpSolo = evaluatePhenotype(withGenes({}), seed, { [gtpId]: [1, 0] });
+    const gtpSoloBuf = synthesizeSkinBuffer(gtpSolo.skinSpec!, gtpSolo.palette, seed, W, H, 'final');
+
+    const weakPairs: Array<{ locus: string; diffVsGtp: number; diffVsPartner: number }> = [];
+    const identicalPairs: string[] = [];
+
+    for (const loc of LOCI_ORDER) {
+      const def = LOCUS_DEFINITIONS[loc];
+      const pair: [0 | 1, 0 | 1] = def.mode === 'recessive' ? [1, 1] : [1, 0];
+      const partnerSolo = evaluatePhenotype(withGenes({ [loc]: pair }), seed);
+      const combo = evaluatePhenotype(withGenes({ [loc]: pair }), seed, { [gtpId]: [1, 0] });
+
+      const partnerBuf = synthesizeSkinBuffer(partnerSolo.skinSpec!, partnerSolo.palette, seed, W, H, 'final');
+      const comboBuf = synthesizeSkinBuffer(combo.skinSpec!, combo.palette, seed, W, H, 'final');
+
+      const diffVsGtp = meanRgbDiff(comboBuf, gtpSoloBuf);
+      const diffVsPartner = meanRgbDiff(comboBuf, partnerBuf);
+
+      if (diffVsGtp === 0 || diffVsPartner === 0) {
+        identicalPairs.push(`${loc} (vsGTP=${diffVsGtp.toFixed(2)}, vsPartner=${diffVsPartner.toFixed(2)})`);
+      } else if (diffVsGtp < 6.0 || diffVsPartner < 6.0) {
+        weakPairs.push({ locus: loc, diffVsGtp, diffVsPartner });
+      }
+    }
+
+    assert.equal(
+      identicalPairs.length,
+      0,
+      `Found pixel-identical pairs: ${identicalPairs.join(', ')}`
+    );
+    assert.equal(
+      weakPairs.length,
+      0,
+      `Found visually weak pairs (<6.0 RGB MAE): ${weakPairs
+        .map((p) => `${p.locus}(vsGTP=${p.diffVsGtp.toFixed(1)},vsP=${p.diffVsPartner.toFixed(1)})`)
+        .join(', ')}`
+    );
+  } finally {
+    clearInstalledModPacks(false);
+  }
 });

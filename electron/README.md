@@ -59,7 +59,8 @@ All animated layers route through **one single synchronized clock** (`src/game/f
   - **Achievements (`src/game/achievements.ts`):** 12 deterministic achievements (`ACH_*`), deduplicated in both renderer (`src/platform/bridge.ts`) and main process (`desktop:steam-unlock-achievement`).
   - **Smart Rich Presence (`src/game/achievements.ts`, `steam/rich_presence.vdf`):** Live status `"Morphing <parent1> × <parent2>"` (auto-condensing complex multi-gene combos like `"Super Pastel +3"` so total stays `<= 52` chars), plus `#Status_Title`, `#Status_GeneStudio`, and `#Status_Paused`.
   - **Steam Deck Support:** Detects Deck via `steam.utils.isSteamRunningOnSteamDeck()`, flushes active saves on OS `powerMonitor` suspend, and automatically opens the floating on-screen keyboard (`showFloatingGamepadTextInput`) whenever a text field receives focus on Deck.
-  - See `steam/README.md` for Steamworks Partner Auto-Cloud, Achievements, and Rich Presence VDF setup.
+  - **Steam Workshop UGC (`electron/workshopManager.cjs`, `src/game/workshopPreview.ts`, `src/components/ModPacksModal.tsx`):** Subscribed Community Gene Packs auto-sync on launch (`src/main.tsx`), strictly validated as data-only JSON (`<= 2 MB`, zero code execution). Desktop players can browse, search, subscribe/unsubscribe, open items in Steam Overlay, and publish or update local Gene Studio packs with auto-rendered `512×512` procedural PNG thumbnails.
+  - See `steam/README.md` for Steamworks Partner Auto-Cloud, Achievements, Rich Presence VDF, and Steam Workshop setup.
 
 ---
 

@@ -3,6 +3,15 @@ import {
   type DesktopWindowUpdate,
   getDesktopBridge,
   type PlatformCapabilities,
+  type WorkshopBrowseQuery,
+  type WorkshopBrowseResult,
+  type WorkshopCatalogItem,
+  type WorkshopPublishPayload,
+  type WorkshopPublishResult,
+  type WorkshopSortMode,
+  type WorkshopSubscribedPackEntry,
+  type WorkshopSyncResult,
+  type WorkshopVisibility,
 } from './desktopBridge';
 
 const WEB_CAPABILITIES: PlatformCapabilities = {
@@ -203,4 +212,85 @@ export function subscribeSteamTelemetry(
   };
 }
 
-export type { DesktopWindowSettings, DesktopWindowUpdate, PlatformCapabilities };
+/** Fetches subscribed Steam Workshop items from Electron main process (no-op fallback on Web). */
+export async function syncSteamWorkshopSubscribed(): Promise<WorkshopSyncResult> {
+  const desktop = getDesktopBridge();
+  if (!desktop || !cachedCapabilities.workshop || typeof desktop.workshopSyncSubscribed !== 'function') {
+    return { ok: false, available: false, items: [], error: 'Steam Workshop is only available in the Steam Desktop edition.' };
+  }
+  return desktop.workshopSyncSubscribed();
+}
+
+/** Queries Steam Workshop community Gene Packs (returns unavailable cleanly on Web). */
+export async function browseSteamWorkshop(
+  query: WorkshopBrowseQuery = {}
+): Promise<WorkshopBrowseResult> {
+  const desktop = getDesktopBridge();
+  if (!desktop || !cachedCapabilities.workshop || typeof desktop.workshopBrowse !== 'function') {
+    return {
+      ok: false,
+      available: false,
+      items: [],
+      totalResults: 0,
+      page: query.page ?? 1,
+      error: 'Steam Workshop browsing requires the Steam Desktop client.',
+    };
+  }
+  return desktop.workshopBrowse(query);
+}
+
+export async function subscribeSteamWorkshopItem(
+  workshopId: string
+): Promise<{ ok: boolean; workshopId?: string; error?: string }> {
+  const desktop = getDesktopBridge();
+  if (!desktop || !cachedCapabilities.workshop || typeof desktop.workshopSubscribe !== 'function') {
+    return { ok: false, error: 'Steam Workshop is not connected.' };
+  }
+  return desktop.workshopSubscribe(workshopId);
+}
+
+export async function unsubscribeSteamWorkshopItem(
+  workshopId: string
+): Promise<{ ok: boolean; workshopId?: string; error?: string }> {
+  const desktop = getDesktopBridge();
+  if (!desktop || !cachedCapabilities.workshop || typeof desktop.workshopUnsubscribe !== 'function') {
+    return { ok: false, error: 'Steam Workshop is not connected.' };
+  }
+  return desktop.workshopUnsubscribe(workshopId);
+}
+
+export async function publishPackToSteamWorkshop(
+  payload: WorkshopPublishPayload
+): Promise<WorkshopPublishResult> {
+  const desktop = getDesktopBridge();
+  if (!desktop || !cachedCapabilities.workshop || typeof desktop.workshopPublishPack !== 'function') {
+    return { ok: false, error: 'Publishing to Steam Workshop requires the Steam Desktop client.' };
+  }
+  return desktop.workshopPublishPack(payload);
+}
+
+export async function openSteamWorkshopOverlay(opts?: {
+  workshopId?: string;
+  legalAgreement?: boolean;
+}): Promise<{ ok: boolean; url?: string; error?: string }> {
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.workshopOpenOverlay !== 'function') {
+    return { ok: false, error: 'Steam Overlay is not available.' };
+  }
+  return desktop.workshopOpenOverlay(opts);
+}
+
+export type {
+  DesktopWindowSettings,
+  DesktopWindowUpdate,
+  PlatformCapabilities,
+  WorkshopBrowseQuery,
+  WorkshopBrowseResult,
+  WorkshopCatalogItem,
+  WorkshopPublishPayload,
+  WorkshopPublishResult,
+  WorkshopSortMode,
+  WorkshopSubscribedPackEntry,
+  WorkshopSyncResult,
+  WorkshopVisibility,
+};

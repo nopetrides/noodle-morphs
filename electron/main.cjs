@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, powerMonitor, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, powerMonitor, screen, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -6,6 +6,7 @@ const {
   PRODUCTION_STEAM_APP_ID,
 } = require('./steamConfig.cjs');
 const { createDesktopStorageStore } = require('./storageStore.cjs');
+const { createWorkshopManager } = require('./workshopManager.cjs');
 
 const IS_SMOKE_CHECK = process.argv.includes('--smoke-check');
 const SHOW_DIAGNOSTICS_HUD = !app.isPackaged || process.argv.includes('--diagnostics');
@@ -35,6 +36,16 @@ let storageStore = null;
 let lastRichPresenceKey = '';
 const unlockedAchievementsCache = new Set();
 const VALID_ACHIEVEMENT_RE = /^ACH_[A-Z0-9_]{2,40}$/;
+
+const workshopManager = createWorkshopManager({
+  getSteamClient: () => steamClient,
+  getAppId: () => RESOLVED_STEAM_APP_ID || PRODUCTION_STEAM_APP_ID,
+  openExternalUrl: (url) => {
+    if (typeof url === 'string' && url.startsWith('https://steamcommunity.com/')) {
+      void shell.openExternal(url);
+    }
+  },
+});
 
 try {
   steamworks = require('steamworks.js');
@@ -499,6 +510,21 @@ ipcMain.handle('desktop:steam-show-text-input', async (_event, opts) => {
     return { ok: false };
   }
 });
+
+ipcMain.handle('desktop:workshop-sync-subscribed', () => workshopManager.syncSubscribedPacks());
+ipcMain.handle('desktop:workshop-browse', (_event, opts) => workshopManager.browseWorkshop(opts));
+ipcMain.handle('desktop:workshop-subscribe', (_event, workshopId) =>
+  workshopManager.subscribeItem(workshopId)
+);
+ipcMain.handle('desktop:workshop-unsubscribe', (_event, workshopId) =>
+  workshopManager.unsubscribeItem(workshopId)
+);
+ipcMain.handle('desktop:workshop-publish', (_event, payload) =>
+  workshopManager.publishPack(payload)
+);
+ipcMain.handle('desktop:workshop-open-overlay', (_event, opts) =>
+  workshopManager.openWorkshopOverlay(opts)
+);
 
 ipcMain.handle('desktop:quit', () => {
   app.quit();

@@ -1004,15 +1004,18 @@ export function evaluateSkinPoint(
   let hasCobblestone = false;
 
   // Apply non-warp composable FieldContributions in canonical order:
-  // modulate -> symmetric blend -> union/smoothUnion -> intersection -> subtract
+  // symmetric blend -> modulate -> union/smoothUnion -> intersection -> subtract
+  // (Blend establishes the base pattern field first so modulating genes like Enchi, Mojave, Chevron,
+  // and Milk Band sculpt the blended field instead of being erased by blend strength 1.0!)
   const orderedOps: FieldOperation[] = [
-    'modulate',
     'blend',
+    'modulate',
     'union',
     'smoothUnion',
     'intersection',
     'subtract',
   ];
+  let hadBlend = false;
   for (let opIdx = 0; opIdx < orderedOps.length; opIdx++) {
     const targetOp = orderedOps[opIdx];
     if (targetOp === 'blend') {
@@ -1020,14 +1023,18 @@ export function evaluateSkinPoint(
       let blendSum = 0;
       let weightSum = 0;
       let maxWeight = 0;
+      // Universal bilateral symmetry fold: genes with high symmetry (Mojave, Lesser, Enchi)
+      // gently mirror blended fields across the dorsal midline.
+      const symFold = clamp((params.symmetry - 0.38) * 0.78, 0, 0.55);
+      const blendV = symFold > 0.01 ? lerp(wv, Math.abs(wv), symFold) : wv;
       for (let i = 0; i < contributions.length; i++) {
         const c = contributions[i];
         if (c.operation !== 'blend') continue;
         const prim = SKIN_FIELD_PRIMITIVES[c.field];
         const secVal =
           c.field === 'custom_map'
-            ? sampleGrayscaleMap(customMapId, wu, wv)
-            : prim.sample(wu, wv, seed + i * 5.3, {
+            ? sampleGrayscaleMap(customMapId, wu, blendV)
+            : prim.sample(wu, blendV, seed + i * 5.3, {
                 frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
                 aspectRatio: c.aspectRatio ?? params.aspectRatio,
                 phase: c.phase ?? 0,
@@ -1040,6 +1047,7 @@ export function evaluateSkinPoint(
         if (c.field === 'cellular_pavers') hasCobblestone = true;
       }
       if (weightSum > 0.0001) {
+        hadBlend = true;
         const combinedTarget = blendSum / weightSum;
         const effectiveMix = clamp(maxWeight, 0, 1);
         rawField = clamp(lerp(rawField, combinedTarget, effectiveMix), 0, 1);
@@ -1070,6 +1078,23 @@ export function evaluateSkinPoint(
         const scarletCore = smoothstep(0.6, 0.72, secVal);
         accentMask = Math.max(accentMask, scarletCore * params.accentBandStrength);
       }
+    }
+  }
+
+  // Post-blend universal dorsal spine operator: ensures spine-dominant genes (Clown, Genetic Stripe,
+  // Pinstripe, Cypress, Sunset) still sculpt dorsal stripes & cleared flanks through any blended field!
+  if (hadBlend && params.dorsalBias > 0.2) {
+    if (params.dorsalBias > 0.55) {
+      const stripeW = 0.24 + (params.dorsalBias - 0.55) * 0.22;
+      const dorsalCorridor = 1 - smoothstep(stripeW * 0.65, stripeW * 1.25, absV);
+      const flankClear = smoothstep(0.32, 0.72, absV) * (params.dorsalBias - 0.45) * 0.62;
+      // Preserve blended texture detail inside the dorsal stripe while clearing lower flanks
+      rawField = clamp(rawField * (1 - flankClear) + dorsalCorridor * 0.34, 0, 1);
+    } else {
+      const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(0.6, params.dorsalBias * 1.35);
+      const railDist = Math.abs(absV - 0.25);
+      const railBand = (1 - smoothstep(0.03, 0.095, railDist)) * smoothstep(0.18, 0.42, params.dorsalBias);
+      rawField = clamp(rawField * (1 - centerOpen * 0.55) + railBand * 0.28, 0, 1);
     }
   }
 
@@ -1123,6 +1148,10 @@ export function evaluateSkinPoint(
   const flankRise = smoothstep(0.45, 0.96, Math.abs(v));
   const flameNoise = fbm2D(u * anatomy.flameNoiseFrequencyU, v * 3.5, seed + 19.2, 2);
   const flankFlameMask = flankRise * smoothstep(0.28, 0.78, flameNoise) * params.flankFlame;
+  // Strong flank-flaming genes (Yellow Belly, Fire, Enchi) gently clear primary pattern along rising flames
+  if (flankFlameMask > 0.08 && hadBlend) {
+    primaryMask = clamp(primaryMask * (1 - flankFlameMask * 0.48), 0, 1);
+  }
   const interiorBlush =
     params.blush *
     (1 - primaryMask * 0.55) *

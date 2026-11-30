@@ -58,7 +58,20 @@ Configure **Steamworks Partner → Application → Steam Cloud → Auto-Cloud**:
 
 ---
 
-## 4. When Do You Actually Need to Upload a Build to a Steam Depot?
+## 4. Steam Workshop & Community Gene Packs (`electron/workshopManager.cjs`)
+
+Enable Steam Workshop in **Steamworks Partner → App Admin (`1529670`) → Application → Steam Workshop**:
+- **Workshop Type:** Regular Workshop (ISteamUGC)
+- **Recommended Tags:** `Gene Pack`, `Custom Morphs`, `Synthesis`, `Elemental`, `Realistic`
+- **File Quota:** `10 MB` per item is plenty (the client enforces a `2 MB` cap on `pack.json` and `1 MB` on `preview.png`).
+- **UGC Format:** Every published Workshop item contains a sandboxed, schema-validated `pack.json` (zero executable JavaScript) plus an auto-rendered `512×512` `preview.png` showcase thumbnail.
+- **Runtime Behavior:**
+  - On desktop launch (`src/main.tsx`), subscribed Workshop items are synced automatically via `workshopManager.syncSubscribedPacks()` and reconciled into `modPacks.ts` (`source: 'workshop'`).
+  - Inside **Gene Packs & Workshop Studio** (`ModPacksModal.tsx`), desktop players can browse/search/sort Community Gene Packs, subscribe/unsubscribe with instant sync, open items or the Steam Workshop Legal Agreement in Steam Overlay, and publish or push updates to their local Gene Studio packs in one click.
+
+---
+
+## 5. When Do You Actually Need to Upload a Build to a Steam Depot?
 
 | Milestone / Feature | Needs Steamworks Partner Config Publish? | Needs Actual SteamPipe Depot Upload? |
 |---|---|---|
