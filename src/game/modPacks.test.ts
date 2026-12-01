@@ -632,3 +632,66 @@ test('Custom Gene Studio mod loci derive matching head motifs and base-faithful 
 
   clearInstalledModPacks(false);
 });
+
+test('Multi-layer composable math fields, headMotif, and paramOverrides validate and apply cleanly', () => {
+  clearInstalledModPacks(false);
+  const layeredPack: ModGenePack = {
+    schemaVersion: 1,
+    packId: 'test_layered_math_pack',
+    name: 'Layered Math Pack',
+    author: 'Tester',
+    version: '1.0.0',
+    description: 'Tests 3-layer math field composition and explicit headMotif.',
+    source: 'local',
+    loci: [
+      {
+        id: 'emerald_wave',
+        name: 'Emerald Wave',
+        mode: 'dominant',
+        shortCode: 'EMW',
+        description: 'Multi-layer speckled wave',
+        visualEffect: 'Speckled + rippled + warped',
+        rarityWeight: 2.2,
+        tags: ['Color', 'Pattern', 'Custom'],
+        headMotif: 'facets',
+        palette1x: {
+          base: '#1F6E43',
+          patternPrimary: '#E8FFF2',
+          pigmentWeight: 0.85,
+        },
+        field1x: {
+          field: 'speckled_granite',
+          operation: 'blend',
+          strength: 0.9,
+          frequency: 1.3,
+          paramOverrides: {
+            coverage: 0.42,
+            edgeSoftness: 0.03,
+            dorsalBias: 0.68,
+            symmetry: 0.72,
+          },
+          extraLayers: [
+            { field: 'water_caustics', operation: 'warp', strength: 0.35, frequency: 1.1 },
+            { field: 'angled_waves', operation: 'modulate', strength: 0.48, frequency: 0.9 },
+          ],
+        },
+      },
+    ],
+  };
+
+  const valid = validateModGenePack(layeredPack);
+  assert.equal(valid.ok, true, `Validation failed: ${!valid.ok ? valid.errors.join('; ') : ''}`);
+
+  installModPack(layeredPack, false);
+  const fullId = makeModLocusId(layeredPack.packId, 'emerald_wave');
+  const pheno = evaluatePhenotype(createWildTypeGenotype(), 0.5, { [fullId]: [1, 0] });
+
+  assert.equal(pheno.patternRule.motif, 'facets', 'Explicit headMotif override should be preserved');
+  assert.equal(pheno.skinSpec!.contributions.length, 3, 'Primary + 2 extraLayers should emit 3 contributions');
+  assert.equal(pheno.skinSpec!.contributions[1].field, 'water_caustics');
+  assert.equal(pheno.skinSpec!.contributions[2].field, 'angled_waves');
+  assert.ok(pheno.skinSpec!.params.dorsalBias > 0.6, 'dorsalBias override should apply');
+  assert.ok(pheno.skinSpec!.params.symmetry >= 0.7, 'symmetry override should apply');
+
+  clearInstalledModPacks(false);
+});

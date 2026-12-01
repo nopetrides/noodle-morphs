@@ -1,5 +1,6 @@
 import { getDerivedSnakeAnatomyMetrics } from './snakeAnatomyConfig';
 import type {
+  DorsalBiasRegion,
   FieldContribution,
   FieldOperation,
   SkinDebugStage,
@@ -9,7 +10,8 @@ import type {
   SnakePalette,
 } from './types';
 
-export const SKIN_GENERATOR_VERSION = 1;
+export const SKIN_GENERATOR_VERSION = 3;
+export const DEFAULT_VALLEY_RADIUS = 0.24;
 
 /**
  * Common interface for all procedural, analytical, and authored grayscale/SDF skin fields.
@@ -344,11 +346,17 @@ function sampleBilateralVoronoiSkeleton(
         const sep = 0.155 + (hash2D(nearestId, 23, seed) - 0.5) * 0.04;
         const dLeft = Math.hypot((nearestDu + sep + eyeJitterU) * 1.06, (eyeV - 0.015) * 1.28);
         const dRight = Math.hypot((nearestDu - sep + eyeJitterU) * 1.06, (eyeV + 0.015) * 1.28);
-        const dEye = Math.min(dLeft, dRight);
-        eyeValue = (1 - smoothstep(dotRadius * 0.62, dotRadius * 1.15, dEye)) * eyeStrength;
+        // Graded continuous peak heights per eye so lowering coverage naturally erodes weaker eyes
+        // before stronger ones (pure scalar-field math, no discrete eyeCount hacks needed!)
+        const peakA = 0.78 + hash2D(nearestId, 31, seed) * 0.22;
+        const peakB = 0.56 + hash2DB(nearestId, 37, seed) * 0.26;
+        const eLeft = (1 - smoothstep(dotRadius * 0.62, dotRadius * 1.15, dLeft)) * peakA;
+        const eRight = (1 - smoothstep(dotRadius * 0.62, dotRadius * 1.15, dRight)) * peakB;
+        eyeValue = Math.max(eLeft, eRight) * eyeStrength;
       } else {
         const dSingle = Math.hypot((nearestDu + eyeJitterU) * 0.88, eyeV * 1.22);
-        eyeValue = (1 - smoothstep(dotRadius * 0.7, dotRadius * 1.24, dSingle)) * eyeStrength;
+        const peakS = 0.74 + hash2D(nearestId, 31, seed) * 0.24;
+        eyeValue = (1 - smoothstep(dotRadius * 0.7, dotRadius * 1.24, dSingle)) * peakS * eyeStrength;
       }
     } else {
       // Single centered keyhole eye (Mojave / Lesser / Black Pastel)
@@ -873,6 +881,7 @@ export function createDefaultSkinFieldParams(): SkinFieldParams {
     aspectRatio: 1.0,
     warpStrength: 0.24,
     dorsalBias: 0.0,
+    dorsalBiasRegion: 'all',
     symmetry: 0.18,
     widthContrast: 0.34,
     baseTaper: 0.66,
@@ -888,21 +897,26 @@ export function createDefaultSkinFieldParams(): SkinFieldParams {
     piebaldAmount: 0,
     speckleAmount: 0,
     accentBandStrength: 0,
+    valleyPeakStrength: 0,
+    valleyPeakWidth: DEFAULT_VALLEY_RADIUS,
+    valleyRadialFalloff: 0,
+    darkInteriorBleed: 0,
+    darkBleedFocus: 0,
+    lightInteriorBleed: 0,
+    lightBleedFocus: 0,
     scaleRelief: 0.42,
   };
 }
 
-/**
- * Evaluates all stages (3: Coordinate Transform, 4: Composable Field Evaluation,
- * 5: Pigment Region & Suppression Resolution, 6: Independent Scale Relief)
- * deterministically for a single (u, v) coordinate on the snake's skin.
- */
-export function evaluateSkinPoint(
-  u: number,
-  v: number,
-  spec: SkinPhenotypeSpec,
-  seed: number
-): EvaluatedSkinSample {
+function sampleDorsalRegionWeight(u: number, region: DorsalBiasRegion | undefined): number {
+  if (!region || region === 'all') return 1;
+  if (region === 'head') return 1 - smoothstep(0.18, 0.48, u);
+  if (region === 'central') return smoothstep(0.15, 0.34, u) * (1 - smoothstep(0.66, 0.85, u));
+  // 'tail'
+  return smoothstep(0.54, 0.82, u);
+}
+
+function evaluatePatternField(u: number, v: number, spec: SkinPhenotypeSpec, seed: number) {
   const { params, contributions, customMapId } = spec;
   const anatomy = getDerivedSnakeAnatomyMetrics();
   const LONGITUDINAL_DENSITY = anatomy.longitudinalPatternDensity;
@@ -966,18 +980,21 @@ export function evaluateSkinPoint(
   let rawField = clamp(baseSkel.networkValue + erosionNoise, 0, 1);
 
   // Dorsal spine continuity (Clown dorsal stripe, Pinstripe longitudinal dorsal channel, tail stripe)
+  // modulated by optional longitudinal region influence ('all' | 'head' | 'central' | 'tail')
   const absV = Math.abs(wv);
-  if (params.dorsalBias > 0.01) {
-    if (params.dorsalBias > 0.55) {
+  const dorsalRegW = sampleDorsalRegionWeight(u, params.dorsalBiasRegion);
+  const effDorsalBias = params.dorsalBias * dorsalRegW;
+  if (effDorsalBias > 0.01) {
+    if (effDorsalBias > 0.55) {
       // Strong Clown-like crisp dorsal stripe + cleaner open sides
-      const stripeW = 0.24 + (params.dorsalBias - 0.55) * 0.22;
+      const stripeW = 0.24 + (effDorsalBias - 0.55) * 0.22;
       const dorsalStripe = 1 - smoothstep(stripeW * 0.65, stripeW * 1.25, absV);
-      const flankClear = smoothstep(0.32, 0.72, absV) * (params.dorsalBias - 0.45) * 0.72;
+      const flankClear = smoothstep(0.32, 0.72, absV) * (effDorsalBias - 0.45) * 0.72;
       rawField = clamp(Math.max(rawField - flankClear, dorsalStripe * 0.94 + erosionNoise * 0.45), 0, 1);
     } else {
       // Pinstripe / Cypress: jaggy broken twin longitudinal dorsal pinstripes flanking a clean lighter center,
       // with delicate lateral Voronoi ridges branching off into irregular flank dashes!
-      const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(1, params.dorsalBias * 2.1);
+      const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(1, effDorsalBias * 2.1);
       const trackWobble = (fbm2D(u * 14 * LONGITUDINAL_DENSITY, wv * 2.2, seed + 11.4, 2) - 0.5) * 0.14;
       const railDist = Math.abs(Math.abs(wv + trackWobble) - 0.25);
       // Hairline width narrows as coverage drops (crisp Pinstripe vs slightly fuller Cypress)
@@ -989,15 +1006,15 @@ export function evaluateSkinPoint(
         0.52,
         fbm2D(u * 26 * LONGITUDINAL_DENSITY, wv > 0 ? 1.7 : 4.3, seed + 47.1, 2)
       );
-      const railStrength = pinTrack * lerp(0.58, 0.97, stutter) * smoothstep(0.06, 0.25, params.dorsalBias);
+      const railStrength = pinTrack * lerp(0.58, 0.97, stutter) * smoothstep(0.06, 0.25, effDorsalBias);
       rawField = clamp(Math.max(rawField * (1 - centerOpen * 0.78), railStrength), 0, 1);
     }
-  } else if (params.dorsalBias < -0.01) {
+  } else if (effDorsalBias < -0.01) {
     // Open / beaded dorsal center (classic wild-type beading transitioning to tail stripe)
     const centerBead = Math.cos(wu * Math.PI * 2 * 10 * effFreq + seed * 4) * 0.5 + 0.5;
     const centerStrip = 1 - smoothstep(0.05, 0.18, absV);
     const tailBoost = smoothstep(0.7, 0.86, u);
-    const openAmt = centerStrip * (-params.dorsalBias) * lerp(centerBead * 0.65, 0.9, tailBoost);
+    const openAmt = centerStrip * (-effDorsalBias) * lerp(centerBead * 0.65, 0.9, tailBoost);
     rawField = clamp(rawField - openAmt, 0, 1);
   }
 
@@ -1005,10 +1022,6 @@ export function evaluateSkinPoint(
   if (baseSkel.eyeValue > 0.01) {
     rawField = clamp(Math.max(rawField, baseSkel.eyeValue * 0.9), 0, 1);
   }
-
-  // Track if a paver or tricolor contribution wants to drive accent regions
-  let accentMask = 0;
-  let hasCobblestone = false;
 
   // Apply non-warp composable FieldContributions in canonical order:
   // symmetric blend -> modulate -> union/smoothUnion -> intersection -> subtract
@@ -1051,7 +1064,6 @@ export function evaluateSkinPoint(
         blendSum += secVal * w;
         weightSum += w;
         if (w > maxWeight) maxWeight = w;
-        if (c.field === 'cellular_pavers') hasCobblestone = true;
       }
       if (weightSum > 0.0001) {
         hadBlend = true;
@@ -1076,52 +1088,174 @@ export function evaluateSkinPoint(
               ...(c.params ?? {}),
             });
       rawField = combineFieldValues(rawField, secVal, c.operation, c.strength);
-
-      if (c.field === 'cellular_pavers') {
-        hasCobblestone = true;
-      }
-      if (c.field === 'transverse_waves' && params.accentBandStrength > 0.01) {
-        // Tricolor Milk Band: dark border rings surround vivid scarlet saddle centers!
-        const scarletCore = smoothstep(0.6, 0.72, secVal);
-        accentMask = Math.max(accentMask, scarletCore * params.accentBandStrength);
-      }
     }
   }
 
   // Post-blend universal dorsal spine operator: ensures spine-dominant genes (Clown, Genetic Stripe,
   // Pinstripe, Cypress, Sunset) still sculpt dorsal stripes & cleared flanks through any blended field!
-  if (hadBlend && params.dorsalBias > 0.2) {
-    if (params.dorsalBias > 0.55) {
-      const stripeW = 0.24 + (params.dorsalBias - 0.55) * 0.22;
+  if (hadBlend && effDorsalBias > 0.2) {
+    if (effDorsalBias > 0.55) {
+      const stripeW = 0.24 + (effDorsalBias - 0.55) * 0.22;
       const dorsalCorridor = 1 - smoothstep(stripeW * 0.65, stripeW * 1.25, absV);
-      const flankClear = smoothstep(0.32, 0.72, absV) * (params.dorsalBias - 0.45) * 0.62;
+      const flankClear = smoothstep(0.32, 0.72, absV) * (effDorsalBias - 0.45) * 0.62;
       // Preserve blended texture detail inside the dorsal stripe while clearing lower flanks
       rawField = clamp(rawField * (1 - flankClear) + dorsalCorridor * 0.34, 0, 1);
     } else {
-      const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(0.6, params.dorsalBias * 1.35);
+      const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(0.6, effDorsalBias * 1.35);
       const railDist = Math.abs(absV - 0.25);
-      const railBand = (1 - smoothstep(0.03, 0.095, railDist)) * smoothstep(0.18, 0.42, params.dorsalBias);
+      const railBand = (1 - smoothstep(0.03, 0.095, railDist)) * smoothstep(0.18, 0.42, effDorsalBias);
       rawField = clamp(rawField * (1 - centerOpen * 0.55) + railBand * 0.28, 0, 1);
     }
   }
 
-  // Stage 5: Resolve pigment regions (threshold + erosion + multi-channel masks + regional suppression)
-  const threshold = clamp(1 - params.coverage, 0.04, 0.96);
+  const fieldInterior = hadBlend ? 1 - rawField : baseSkel.cellInterior;
+  return { rawField, hadBlend, fieldInterior, absV, wu, wv, effFreq };
+}
+
+type PatternFieldSample = ReturnType<typeof evaluatePatternField>;
+
+function primaryPigmentThreshold(params: SkinFieldParams): number {
+  return clamp(1 - params.coverage, 0.04, 0.96);
+}
+
+// Distances use high-resolution texture texels, independent of render quality.
+const VALLEY_FEATHER_DISTANCE = 4;
+
+function valleyRadiusScale(params: SkinFieldParams): number {
+  if (params.valleyPeakStrength <= 0.001) return 0;
+  const radius = params.valleyPeakWidth ?? DEFAULT_VALLEY_RADIUS;
+  return Math.sqrt(Math.max(0, radius) / DEFAULT_VALLEY_RADIUS);
+}
+
+function valleySpotMask(distance: number, radiusScale: number, radialMix: number): number {
+  // For a small radius, leave a wider light rim before the spot can begin.
+  // Fade sub-texel spots in from zero and use extra slider travel near zero.
+  const spotOpacity = Math.min(1, radiusScale);
+  const inset = (1 - spotOpacity) * VALLEY_FEATHER_DISTANCE;
+  const depth = Math.max(0, distance - 0.5 - inset) * Math.max(1, radiusScale);
+  const crisp = smoothstep(0, 1, depth);
+  const feather = depth / VALLEY_FEATHER_DISTANCE;
+  const featherCubed = feather * feather * feather;
+  const radial = featherCubed / (1 + featherCubed);
+  return spotOpacity * lerp(crisp, radial, radialMix);
+}
+
+/** Evaluates the field and pigment masks at a single unwrapped skin coordinate. */
+export function evaluateSkinPoint(
+  u: number,
+  v: number,
+  spec: SkinPhenotypeSpec,
+  seed: number
+): EvaluatedSkinSample {
+  const field = evaluatePatternField(u, v, spec, seed);
+  const { params } = spec;
+  const boundary = primaryPigmentThreshold(params);
+  const radiusScale = valleyRadiusScale(params);
+  let distance = 0;
+  if (radiusScale > 0 && field.rawField < boundary) {
+    // Standalone point queries probe outward in the same units as the raster distance pass.
+    const stepU = 1 / (getDerivedSnakeAnatomyMetrics().highResSkinWidth - 1);
+    const stepV = 2 / 63;
+    distance = Math.min(5 * VALLEY_FEATHER_DISTANCE, u / stepU + 1, (1 - u) / stepU + 1,
+      (v + 1) / stepV + 1, (1 - v) / stepV + 1);
+    for (let direction = 0; direction < 8; direction++) {
+      const angle = direction * Math.PI / 4;
+      const du = Math.cos(angle) * stepU;
+      const dv = Math.sin(angle) * stepV;
+      for (let d = 1; d < distance; d++) {
+        const probeU = u + du * d;
+        const probeV = v + dv * d;
+        if (probeU < 0 || probeU > 1 || Math.abs(probeV) > 1 ||
+            evaluatePatternField(probeU, probeV, spec, seed).rawField >= boundary) {
+          distance = d;
+          break;
+        }
+      }
+    }
+  }
+  return resolveSkinPoint(u, v, spec, seed, field, distance, radiusScale);
+}
+
+function resolveSkinPoint(
+  u: number,
+  v: number,
+  spec: SkinPhenotypeSpec,
+  seed: number,
+  field: PatternFieldSample,
+  valleyDistance: number,
+  radiusScale: number
+): EvaluatedSkinSample {
+  const { params, contributions } = spec;
+  const { rawField, fieldInterior, hadBlend, absV, wu, wv, effFreq } = field;
+  const anatomy = getDerivedSnakeAnatomyMetrics();
+  const hasCobblestone = contributions.some((c) => c.field === 'cellular_pavers' && c.operation !== 'warp');
+  let accentMask = 0;
+
+  // Stage 5: Transfer Curves & Tone-Split Resolution on rawField (universal across ALL fields!)
+  const threshold = primaryPigmentThreshold(params);
   const softness = Math.max(0.015, params.edgeSoftness);
   let primaryMask = smoothstep(threshold - softness, threshold + softness, rawField);
 
-  // For Milk Band tricolor rings, carve sharp dark borders right around the scarlet saddles
-  if (params.accentBandStrength > 0.05 && contributions.some((c) => c.field === 'transverse_waves')) {
-    const c = contributions.find((item) => item.field === 'transverse_waves')!;
-    const wave = SKIN_FIELD_PRIMITIVES.transverse_waves.sample(wu, wv, seed, {
-      frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
-      phase: c.phase ?? 0,
-    });
-    const blackRing = smoothstep(0.34, 0.44, wave) * (1 - smoothstep(0.62, 0.72, wave));
-    const scarletCore = smoothstep(0.62, 0.72, wave) * params.accentBandStrength;
-    accentMask = Math.max(accentMask, scarletCore);
-    // Keep pure dark borders cleanly framing the scarlet rings while preserving modulation with any base morph
-    primaryMask = clamp(Math.max(primaryMask * (1 - scarletCore * 0.85), blackRing * 0.95), 0, 1);
+  const hasDenimTwill = contributions.some((c) => c.field === 'denim_twill');
+
+  // Universal 3-Tone Split (e.g. Milk Band tricolor rings): splits rawField itself into
+  // Zone 0 (Base) -> Zone 1 (Primary Dark Border Ring) -> Zone 2 (Accent Core)
+  if (params.accentBandStrength > 0.05 && !hasCobblestone && !hasDenimTwill) {
+    const accentThreshold = clamp(threshold + 0.24, 0.42, 0.84);
+    const accentSoft = Math.max(0.025, softness * 0.9);
+    const accentCore = smoothstep(accentThreshold - accentSoft, accentThreshold + accentSoft, rawField);
+    const borderRing = primaryMask * (1 - accentCore * 0.92);
+    accentMask = Math.max(accentMask, accentCore * params.accentBandStrength);
+    primaryMask = clamp(borderRing, 0, 1);
+  }
+
+  if (radiusScale > 0) {
+    const radialMix = clamp(params.valleyRadialFalloff ?? 0, 0, 1);
+    const valleySpot = valleySpotMask(valleyDistance, radiusScale, radialMix) * params.valleyPeakStrength;
+    primaryMask = clamp(Math.max(primaryMask, valleySpot), 0, 1);
+  }
+
+  // Universal Interior Color Bleeding / Feathering (Yellow Belly):
+  // Keeps crisp touching dark/light borders while feathering/flaming INSIDE dark pools (lightening centers)
+  // and/or INSIDE light pools (subtle interior darkening/checkering), each independently steerable
+  // toward flanks (-1), uniform (0), or dorsal (+1)!
+  let bleedGlowMask = 0;
+  if (params.darkInteriorBleed > 0.01 || params.lightInteriorBleed > 0.01) {
+    const flankWeight = smoothstep(0.22, 0.92, Math.abs(v));
+    const dorsalWeight = 1 - smoothstep(0.14, 0.82, Math.abs(v));
+    const evalRegionW = (focusVal: number) => {
+      const f = clamp(focusVal, -1, 1);
+      return f < 0 ? lerp(1, flankWeight, -f) : f > 0 ? lerp(1, dorsalWeight, f) : 1;
+    };
+    const featherNoise = fbm2D(u * anatomy.flameNoiseFrequencyU * 1.15, v * 5.2, seed + 73.4, 2);
+    const featherMod = lerp(0.55, 1.18, featherNoise);
+
+    if (params.darkInteriorBleed > 0.01) {
+      const darkRegW = evalRegionW(params.darkBleedFocus);
+      const darkDepth = smoothstep(
+        threshold + softness + 0.06,
+        clamp(threshold + 0.34, 0.34, 0.98),
+        rawField
+      );
+      const lighten = darkDepth * params.darkInteriorBleed * darkRegW * featherMod * 0.76;
+      primaryMask = clamp(primaryMask * (1 - lighten), 0, 1);
+      bleedGlowMask = Math.max(
+        bleedGlowMask,
+        darkDepth * params.darkInteriorBleed * darkRegW * featherNoise
+      );
+    }
+    if (params.lightInteriorBleed > 0.01) {
+      const lightRegW = evalRegionW(params.lightBleedFocus);
+      const lightDepth =
+        1 -
+        smoothstep(
+          Math.max(0.02, threshold - 0.34),
+          Math.max(0.06, threshold - softness - 0.06),
+          rawField
+        );
+      const darken = lightDepth * params.lightInteriorBleed * lightRegW * featherMod * 0.5;
+      primaryMask = clamp(Math.max(primaryMask, darken), 0, 1);
+    }
   }
 
   // For Cobblestone, assign distinct per-paver stone shade index into accentMask + crisp mortar in primaryMask
@@ -1133,7 +1267,7 @@ export function evaluateSkinPoint(
   }
 
   // For Denim Twill (The Jean Pool mascot), overlay crisp golden-copper jeans top-stitching seams
-  if (params.accentBandStrength > 0.05 && contributions.some((c) => c.field === 'denim_twill')) {
+  if (params.accentBandStrength > 0.05 && hasDenimTwill) {
     const seamLine = Math.exp(-Math.pow((Math.abs(v) - 0.54) / 0.055, 2));
     const dash = smoothstep(0.15, 0.42, Math.sin(u * anatomy.denimDashFrequencyU * Math.PI * 2));
     // Subtle curved pocket-arc stitch accents repeating down the flanks
@@ -1151,20 +1285,21 @@ export function evaluateSkinPoint(
     primaryMask = clamp(Math.max(primaryMask, fleck * 0.82), 0, 1);
   }
 
-  // Secondary interior blush & rising golden lower-flank flaming
+  // Secondary interior blush & rising lower-flank flaming
   const flankRise = smoothstep(0.45, 0.96, Math.abs(v));
   const flameNoise = fbm2D(u * anatomy.flameNoiseFrequencyU, v * 3.5, seed + 19.2, 2);
   const flankFlameMask = flankRise * smoothstep(0.28, 0.78, flameNoise) * params.flankFlame;
-  // Strong flank-flaming genes (Yellow Belly, Fire, Enchi) gently clear primary pattern along rising flames
-  if (flankFlameMask > 0.08 && hadBlend) {
-    primaryMask = clamp(primaryMask * (1 - flankFlameMask * 0.48), 0, 1);
+  // Strong flank-flaming genes (Mojave, Yellow Belly, Fire, Enchi, Sunset) gently clear primary pattern along rising flames
+  if (flankFlameMask > 0.08) {
+    const clearWeight = hadBlend ? 0.52 : 0.26;
+    primaryMask = clamp(primaryMask * (1 - flankFlameMask * clearWeight), 0, 1);
   }
   const interiorBlush =
     params.blush *
     (1 - primaryMask * 0.55) *
-    (0.35 + baseSkel.cellInterior * 0.65) *
+    (0.35 + fieldInterior * 0.65) *
     (1 - flankRise * 0.35);
-  const secondaryMask = clamp(Math.max(interiorBlush, flankFlameMask), 0, 1);
+  const secondaryMask = clamp(Math.max(interiorBlush, flankFlameMask, bleedGlowMask), 0, 1);
 
   // Regional pigment suppression (Calico patchy spray-painted/scraped white scales + Piebald bold pure-white sections)
   let suppressionMask = 0;
@@ -1291,6 +1426,46 @@ function mixRgb(a: RGB, b: RGB, t: number): RGB {
   };
 }
 
+/** Approximate distance to the nearest edge with two passes over the light-pocket mask. */
+function measureValleyDistances(
+  fields: PatternFieldSample[],
+  width: number,
+  height: number,
+  boundary: number
+): Float32Array {
+  const stepX = (getDerivedSnakeAnatomyMetrics().highResSkinWidth - 1) / Math.max(1, width - 1);
+  const stepY = 63 / Math.max(1, height - 1);
+  const diagonal = Math.hypot(stepX, stepY);
+  const distances = new Float32Array(fields.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (fields[i].rawField >= boundary) continue;
+      // Treat the texture border as outside the pocket so open shapes fade there.
+      distances[i] = Math.min(
+        x > 0 ? distances[i - 1] + stepX : stepX,
+        y > 0 ? distances[i - width] + stepY : stepY,
+        x > 0 && y > 0 ? distances[i - width - 1] + diagonal : Infinity,
+        x + 1 < width && y > 0 ? distances[i - width + 1] + diagonal : Infinity,
+      );
+    }
+  }
+  for (let y = height - 1; y >= 0; y--) {
+    for (let x = width - 1; x >= 0; x--) {
+      const i = y * width + x;
+      if (distances[i] === 0) continue;
+      distances[i] = Math.min(
+        distances[i],
+        x + 1 < width ? distances[i + 1] + stepX : stepX,
+        y + 1 < height ? distances[i + width] + stepY : stepY,
+        x + 1 < width && y + 1 < height ? distances[i + width + 1] + diagonal : Infinity,
+        x > 0 && y + 1 < height ? distances[i + width - 1] + diagonal : Infinity,
+      );
+    }
+  }
+  return distances;
+}
+
 /**
  * Synthesizes a deterministic RGBA pixel buffer for unwrapped (u, v) snake skin.
  * Pure TypeScript (no Canvas2D / DOM dependency) so it runs in unit tests and is ready for WebGL2.
@@ -1326,6 +1501,21 @@ export function synthesizeSkinBuffer(
   const baseOpacity = clamp(palette.bodyOpacity ?? 1, 0.18, 1);
   const isTranslucent = baseOpacity < 0.99;
 
+  const { params } = spec;
+  const radiusScale = debugStage === 'final' || debugStage === 'pigment_mask' ? valleyRadiusScale(params) : 0;
+  const fields: PatternFieldSample[] = [];
+  if (radiusScale > 0) {
+    for (let y = 0; y < height; y++) {
+      const v = (y / Math.max(1, height - 1)) * 2 - 1;
+      for (let x = 0; x < width; x++) {
+        fields.push(evaluatePatternField(x / Math.max(1, width - 1), v, spec, seed));
+      }
+    }
+  }
+  const valleyDistances = radiusScale > 0
+    ? measureValleyDistances(fields, width, height, primaryPigmentThreshold(params))
+    : null;
+
   for (let y = 0; y < height; y++) {
     // v in [-1, 1] from left flank (y=0) to right flank (y=height-1)
     const v = (y / Math.max(1, height - 1)) * 2 - 1;
@@ -1334,8 +1524,10 @@ export function synthesizeSkinBuffer(
 
     for (let x = 0; x < width; x++) {
       const u = x / Math.max(1, width - 1);
-      const sample = evaluateSkinPoint(u, v, spec, seed);
-      const idx = (y * width + x) * 4;
+      const pixel = y * width + x;
+      const field = fields[pixel] ?? evaluatePatternField(u, v, spec, seed);
+      const sample = resolveSkinPoint(u, v, spec, seed, field, valleyDistances?.[pixel] ?? 0, radiusScale);
+      const idx = pixel * 4;
 
       if (debugStage === 'raw_field') {
         // High-contrast Viridis-inspired amber/indigo heatmap for scalar field inspection

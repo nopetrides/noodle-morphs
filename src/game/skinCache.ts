@@ -1,4 +1,4 @@
-import { synthesizeSkinBuffer } from './skinField';
+import { DEFAULT_VALLEY_RADIUS, SKIN_GENERATOR_VERSION, synthesizeSkinBuffer } from './skinField';
 import type { SkinDebugStage, SkinPhenotypeSpec, SnakePalette } from './types';
 
 export interface CachedSkinEntry {
@@ -53,10 +53,16 @@ export function buildSkinCacheKey(
     p.piebaldAmount,
     p.speckleAmount,
     p.accentBandStrength,
+    p.valleyPeakStrength,
+    p.valleyRadialFalloff ?? 0,
+    p.darkInteriorBleed,
+    p.darkBleedFocus,
+    p.lightInteriorBleed,
+    p.lightBleedFocus,
     p.scaleRelief,
   ]
     .map((n) => n.toFixed(3))
-    .join(',');
+    .join(',') + `|${p.dorsalBiasRegion ?? 'all'}|${p.valleyPeakWidth ?? DEFAULT_VALLEY_RADIUS}`;
 
   const contribStr = spec.contributions
     .map(
@@ -79,7 +85,7 @@ export function buildSkinCacheKey(
     palette.bodyOpacity !== undefined && palette.bodyOpacity < 0.99 ? palette.bodyOpacity.toFixed(2) : '',
   ].join('|');
 
-  return `v${spec.generatorVersion}|${width}x${height}|${debugStage}|${seed.toFixed(4)}|${paramStr}|${contribStr}|${palStr}|${spec.customMapId ?? ''}`;
+  return `v${SKIN_GENERATOR_VERSION}:${spec.generatorVersion}|${width}x${height}|${debugStage}|${seed.toFixed(4)}|${paramStr}|${contribStr}|${palStr}|${spec.customMapId ?? ''}`;
 }
 
 function createCanvasFromPixels(

@@ -143,6 +143,14 @@ export function MiniSnakeCanvas({
   }
   const [isZoomed, setIsZoomed] = useState(false);
   const [panNorm, setPanNorm] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartRef = useRef<{
+    pointerId: number;
+    clientX: number;
+    clientY: number;
+    startPanX: number;
+    startPanY: number;
+  } | null>(null);
 
   // Subscribe to single-active-zoom global coordinator (default OFF; only one card zoomed at a time)
   useEffect(() => {
@@ -439,27 +447,58 @@ export function MiniSnakeCanvas({
       className={`relative inline-block select-none rounded-lg ${
         isZoomed ? 'ring-2 ring-[#E7C684]/85 shadow-lg shadow-black/50' : ''
       }`}
-      style={{ width: `${width}px`, height: `${height}px` }}
-      onPointerMove={(e) => {
+      style={{ width: `${width}px`, height: `${height}px`, touchAction: isZoomed ? 'none' : undefined }}
+      onPointerDown={(e) => {
         if (!isZoomed) return;
+        if ((e.target as HTMLElement)?.closest('button')) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        dragStartRef.current = {
+          pointerId: e.pointerId,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          startPanX: panNormRef.current.x,
+          startPanY: panNormRef.current.y,
+        };
+        setIsDragging(true);
+      }}
+      onPointerMove={(e) => {
+        const drag = dragStartRef.current;
+        if (!isZoomed || !drag || drag.pointerId !== e.pointerId) return;
         const rect = e.currentTarget.getBoundingClientRect();
-        const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-        const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+        const dx = (e.clientX - drag.clientX) / Math.max(1, rect.width);
+        const dy = (e.clientY - drag.clientY) / Math.max(1, rect.height);
+        const nx = Math.max(0, Math.min(1, drag.startPanX - dx));
+        const ny = Math.max(0, Math.min(1, drag.startPanY - dy));
         setPanNorm({ x: nx, y: ny });
+      }}
+      onPointerUp={(e) => {
+        if (dragStartRef.current?.pointerId === e.pointerId) {
+          dragStartRef.current = null;
+          setIsDragging(false);
+        }
+      }}
+      onPointerCancel={(e) => {
+        if (dragStartRef.current?.pointerId === e.pointerId) {
+          dragStartRef.current = null;
+          setIsDragging(false);
+        }
       }}
     >
       <canvas
         ref={canvasRef}
         style={{ width: `${width}px`, height: `${height}px` }}
-        className={`block rounded-lg ${isZoomed ? 'cursor-move' : ''} ${className}`}
+        className={`block rounded-lg ${isZoomed ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : ''} ${className}`}
         aria-label={`${phenotype.morphName} procedural preview`}
       />
       <button
         type="button"
-        title={isZoomed ? 'Exit zoomed view' : `Zoom in ${magnifierZoom.toFixed(1)}× (move cursor to pan)`}
+        title={isZoomed ? 'Exit zoomed view' : `Zoom in ${magnifierZoom.toFixed(1)}× (click and drag to pan)`}
         onClick={(e) => {
           e.stopPropagation();
           if (isZoomed) {
+            dragStartRef.current = null;
+            setIsDragging(false);
             setGlobalActiveZoom(null);
           } else {
             setPanNorm({ x: 0.5, y: 0.5 });

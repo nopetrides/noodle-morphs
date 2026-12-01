@@ -262,6 +262,8 @@ export interface FieldContribution {
   params?: Record<string, number>;
 }
 
+export type DorsalBiasRegion = 'all' | 'head' | 'central' | 'tail';
+
 export interface SkinFieldParams {
   /** Morphological erosion/dilation threshold: higher = broader dark markings, lower = thinner */
   coverage: number;
@@ -273,6 +275,8 @@ export interface SkinFieldParams {
   warpStrength: number;
   /** Longitudinal dorsal continuity (+1 strong spine stripe, 0 neutral, -1 split) */
   dorsalBias: number;
+  /** Longitudinal region where dorsalBias is strongest ('all' | 'head' | 'central' | 'tail') */
+  dorsalBiasRegion?: DorsalBiasRegion;
   /** Bilateral alignment (0 = alternating wild-type, 1 = mirrored flanks) */
   symmetry: number;
   /** Alternates wider and narrower flank cells by shifting shared boundaries (0..1) */
@@ -303,6 +307,20 @@ export interface SkinFieldParams {
   speckleAmount: number;
   /** Multi-pigment third region strength (e.g. Milk Band tricolor rings) 0..1 */
   accentBandStrength: number;
+  /** Universal valley-peak transfer fold (0..1): raises a dark center spot inside deep light valleys (Mojave) */
+  valleyPeakStrength: number;
+  /** Spatial extent of the dark spot inside a light pocket. Zero disables the spot. */
+  valleyPeakWidth: number;
+  /** Blend from a crisp inset spot (0) to a feathered inset spot (1). */
+  valleyRadialFalloff: number;
+  /** Interior dark-pool color bleeding/feathering (0..1): lightens center of dark pools while keeping crisp touching edges (Yellow Belly) */
+  darkInteriorBleed: number;
+  /** Region focus for dark-pool interior bleeding (-1 = flank/belly-edge, 0 = uniform, +1 = dorsal) */
+  darkBleedFocus: number;
+  /** Interior light-pool color bleeding/feathering (0..1): subtly darkens/checkers interior of light pools while keeping crisp edges (Yellow Belly) */
+  lightInteriorBleed: number;
+  /** Region focus for light-pool interior bleeding (-1 = flank/belly-edge, 0 = uniform, +1 = dorsal) */
+  lightBleedFocus: number;
   /** Logically separate scale relief shading strength 0..1 */
   scaleRelief: number;
 }

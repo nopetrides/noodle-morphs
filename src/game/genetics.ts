@@ -1,4 +1,12 @@
 import {
+  applyAlbinoDcu,
+  applyAxanthicDcu,
+  applyDesertGhostDcu,
+  applyFireVibrancyDcu,
+  applyHypoDcu,
+  applyPastelDcu,
+} from './chromatophore';
+import {
   ContentFlag,
   DEFAULT_CONTENT_FLAGS,
   hasContentFlag,
@@ -25,7 +33,7 @@ import {
 } from './elementalSynthesis';
 import {
   applyModSynthesis,
-  buildModFieldContribution,
+  buildModFieldContributions,
   cleanModAlleles,
   getEnabledModLoci,
   getEnabledModRecipes,
@@ -39,6 +47,7 @@ import {
   clamp,
   createDefaultSkinFieldParams,
   registerGrayscaleMapField,
+  DEFAULT_VALLEY_RADIUS,
   SKIN_GENERATOR_VERSION,
   unregisterGrayscaleMapField,
 } from './skinField';
@@ -642,12 +651,18 @@ function applyBuiltinParamOverrides(
   po: BuiltinGeneFieldOverride['paramOverrides']
 ): void {
   if (!po) return;
-  if (typeof po.coverage === 'number') params.coverage = params.coverage * 0.25 + po.coverage * 0.75;
-  if (typeof po.frequency === 'number') params.frequency = params.frequency * 0.25 + po.frequency * 0.75;
-  if (typeof po.aspectRatio === 'number') params.aspectRatio = params.aspectRatio * 0.25 + po.aspectRatio * 0.75;
+  if (typeof po.coverage === 'number') params.coverage = po.coverage;
+  if (typeof po.frequency === 'number') params.frequency = po.frequency;
+  if (typeof po.aspectRatio === 'number') params.aspectRatio = po.aspectRatio;
   if (typeof po.warpStrength === 'number') params.warpStrength = po.warpStrength;
   if (typeof po.dorsalBias === 'number') params.dorsalBias = po.dorsalBias;
+  if (po.dorsalBiasRegion) params.dorsalBiasRegion = po.dorsalBiasRegion;
   if (typeof po.symmetry === 'number') params.symmetry = po.symmetry;
+  if (typeof po.widthContrast === 'number') params.widthContrast = po.widthContrast;
+  if (typeof po.baseTaper === 'number') params.baseTaper = po.baseTaper;
+  if (typeof po.crownNotch === 'number') params.crownNotch = po.crownNotch;
+  if (typeof po.localWidthVariation === 'number') params.localWidthVariation = po.localWidthVariation;
+  if (typeof po.regionalCoherence === 'number') params.regionalCoherence = po.regionalCoherence;
   if (typeof po.eyeCount === 'number') params.eyeCount = po.eyeCount;
   if (typeof po.eyeStrength === 'number') params.eyeStrength = po.eyeStrength;
   if (typeof po.edgeSoftness === 'number') params.edgeSoftness = po.edgeSoftness;
@@ -658,6 +673,13 @@ function applyBuiltinParamOverrides(
   if (typeof po.piebaldAmount === 'number') params.piebaldAmount = po.piebaldAmount;
   if (typeof po.scaleRelief === 'number') params.scaleRelief = po.scaleRelief;
   if (typeof po.accentBandStrength === 'number') params.accentBandStrength = po.accentBandStrength;
+  if (typeof po.valleyPeakStrength === 'number') params.valleyPeakStrength = po.valleyPeakStrength;
+  if (typeof po.valleyPeakWidth === 'number') params.valleyPeakWidth = po.valleyPeakWidth;
+  if (typeof po.valleyRadialFalloff === 'number') params.valleyRadialFalloff = po.valleyRadialFalloff;
+  if (typeof po.darkInteriorBleed === 'number') params.darkInteriorBleed = po.darkInteriorBleed;
+  if (typeof po.darkBleedFocus === 'number') params.darkBleedFocus = po.darkBleedFocus;
+  if (typeof po.lightInteriorBleed === 'number') params.lightInteriorBleed = po.lightInteriorBleed;
+  if (typeof po.lightBleedFocus === 'number') params.lightBleedFocus = po.lightBleedFocus;
 }
 
 export function getLocusContentFlag(locusId: LocusId): ContentFlag {
@@ -1199,16 +1221,6 @@ function mixHex(hexA: string, hexB: string, t: number): string {
   return rgbToHex(ar + (br - ar) * k, ag + (bg - ag) * k, ab + (bb - ab) * k);
 }
 
-function desaturateHex(hex: string, amount: number, coolTint = 0): string {
-  const [r, g, b] = hexToRgb(hex);
-  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-  const k = clamp(amount, 0, 1);
-  const nr = r + (lum - r) * k;
-  const ng = g + (lum - g) * k;
-  const nb = b + (lum - b) * k + coolTint * 12;
-  return rgbToHex(nr, ng, nb);
-}
-
 function invertHex(hex: string): string {
   const [r, g, b] = hexToRgb(hex);
   return rgbToHex(255 - r, 255 - g, 255 - b);
@@ -1218,65 +1230,6 @@ function colorDistance(hexA: string, hexB: string): number {
   const [ar, ag, ab] = hexToRgb(hexA);
   const [br, bg, bb] = hexToRgb(hexB);
   return Math.hypot(ar - br, ag - bg, ab - bb);
-}
-
-/**
- * Unified biological melanin-removal transform ("removes dark eumelanin" rather than "paints white/yellow"):
- * - Pure dark melanin (low luminance, low chroma: black/espresso ridges, charcoal obsidian, dark mortar)
- *   lifts cleanly to bright ivory-white (or soft orchid-white for Lavender Albino).
- * - Non-melanin chromatic pigments (yellow xanthophores, Sunset orange, Water aqua, Lava glow, Banana lilac)
- *   are preserved and brightened cleanly without hardcoded per-morph branches!
- */
-function removeMelaninColor(
-  hex: string,
-  opts: { whiteTarget?: string; yellowTarget?: string; isPatternChannel?: boolean } = {}
-): string {
-  const { whiteTarget = '#FFF7EA', yellowTarget = '#F9D65C', isPatternChannel = false } = opts;
-  const [r, g, b] = hexToRgb(hex);
-  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-  const maxC = Math.max(r, g, b);
-  const minC = Math.min(r, g, b);
-  const chroma = maxC - minC;
-
-  // 1) Pure dark melanin (low luminance + low chroma -> black/espresso/charcoal, or very dark shadow pattern):
-  //    removing dark eumelanin leaves crisp ivory-white (with tiny hue echo on dark gem shadows for high contrast!)
-  if ((lum < 92 && chroma < 62) || (isPatternChannel && lum < 78)) {
-    const residualTint = lum < 60 && chroma < 35 ? 0 : clamp((chroma - 24) / 140, 0, 0.22);
-    if (residualTint < 0.04) return whiteTarget;
-    const scale = 248 / Math.max(1, maxC);
-    const tinted = rgbToHex(
-      clamp(r * scale * 0.88 + 30, 0, 255),
-      clamp(g * scale * 0.88 + 30, 0, 255),
-      clamp(b * scale * 0.88 + 30, 0, 255)
-    );
-    return mixHex(whiteTarget, tinted, residualTint);
-  }
-
-  // 2) Low-chroma neutral stone/gray (e.g. Cobblestone pavers): lifts to warm sunlit alabaster/ivory
-  if (chroma < 42) {
-    return mixHex(whiteTarget, yellowTarget, isPatternChannel ? 0.08 : 0.22);
-  }
-
-  // 3) Chromatic pigments (Sunset orange, Water aqua, Lava orange, Classic tan, Banana, etc.):
-  //    Lift lightness while preserving the chromatic hue; standard warm tan maps to vivid golden yellow.
-  const liftScale = 250 / Math.max(1, maxC);
-  const lifted = rgbToHex(
-    clamp(r * liftScale * 0.9 + 26, 0, 255),
-    clamp(g * liftScale * 0.86 + 24, 0, 255),
-    clamp(b * liftScale * 0.84 + 22, 0, 255)
-  );
-  // Wild-type tan (#B5894F: r-g=44, b<g) sits near yellow; strong orange/red, green (Malachite/Emerald/Jade),
-  // or cool/blue/purple hues keep their vivid hue cleanly when melanin is stripped!
-  const orangePull = clamp((r - g - 44) / 72, 0, 1);
-  const greenPull = clamp((g - r - 18) / 78, 0, 1);
-  const coolPull = clamp((b - Math.min(r, g) + 8) / 95, 0, 1);
-  const highChromaPull = clamp((chroma - 75) / 100, 0, 1);
-  const hueKeep = clamp(
-    Math.max(orangePull * 0.94, greenPull * 0.92, coolPull * 0.92, highChromaPull * 0.88),
-    0,
-    0.95
-  );
-  return mixHex(isPatternChannel ? whiteTarget : yellowTarget, lifted, hueKeep);
 }
 
 /**
@@ -1358,29 +1311,8 @@ function derivePalette(
   let isLeucistic = false;
   let isAlbino = false;
 
-  if (pastel === 2) {
-    base = '#F6DB65';
-    patternPrimary = '#5C4E37';
-    patternSecondary = '#FFF0A8';
-    headBlush = '#F9EBA7';
-    eyeIris = '#77A876';
-  } else if (pastel === 1) {
-    base = '#E6C257';
-    patternPrimary = '#3B2D20';
-    patternSecondary = '#F5DF96';
-    headBlush = '#DFC47B';
-    eyeIris = '#7C9E6C';
-  }
-
-  if (fire === 1) {
-    base = mixHex(base, pastel >= 1 ? '#F7DA78' : '#D9AE62', 0.78);
-    patternPrimary = mixHex(patternPrimary, '#4D3B28', 0.65);
-    patternSecondary = '#FBEAC0';
-    headBlush = '#F4DFB0';
-  }
-
   if (yellowbelly === 1) {
-    base = mixHex(base, pastel >= 1 ? '#F0CE62' : '#CE9F52', 0.72);
+    base = mixHex(base, pastel >= 1 ? '#F0CE62' : '#CE9F52', 0.56);
     patternSecondary = '#F5D47D';
     belly = '#F9F2DC';
   }
@@ -1500,7 +1432,6 @@ function derivePalette(
     headBlush = '#D9BE8E';
   }
 
-  if (pastel >= 1) addPigmentVoice(pastel === 2 ? '#F7DD72' : '#E5C662', pastel === 2 ? 0.55 : 0.42);
   if (enchi >= 1) addPigmentVoice(enchi === 2 ? '#EE9E3C' : '#DF963F', enchi === 2 ? 0.62 : 0.48);
 
   if (sunset) {
@@ -1700,10 +1631,12 @@ function derivePalette(
       ? clamp(hasOpaquePartner ? rawOpacity * 0.68 + 0.32 : rawOpacity, 0.28, 1)
       : 1;
 
-  // Tricolor Milk Band scarlet saddle accent
+  // Tricolor Milk Band (Base Pigment Generator: cream / jet-black / vivid scarlet)
+  // Establishes its own tricolor base unless overridden by a strong elemental/melanistic/sunset base,
+  // so Pastel, Mojave, Axanthic, Albino, Hypo, and Desert Ghost transform Milk Band natively!
   if (milksnake >= 1 && !cobblestone) {
     accentColor = milksnake === 2 ? '#D92F23' : '#C93C2B';
-    if (!hasElemental && !sunset && !isStrongMelanistic && pastel === 0 && enchi === 0 && mojave === 0 && lesser === 0 && ghi === 0 && blackpastel === 0) {
+    if (!hasElemental && !sunset && !isStrongMelanistic && ghi === 0 && blackpastel === 0) {
       base = '#F2E4BE';
       patternPrimary = '#1C1715';
       patternSecondary = '#FCEFD2';
@@ -1713,17 +1646,8 @@ function derivePalette(
 
   // --- Layer 2: Hue-Shifting Color Genes (apply across BOTH classic and elemental bases!) ---
   if (hasElemental) {
-    if (pastel >= 1) {
-      base = mixHex(base, '#F6E17A', pastel === 2 ? 0.36 : 0.24);
-      patternSecondary = mixHex(patternSecondary, '#FFF5C4', 0.45);
-      headBlush = mixHex(headBlush, '#FAF0B8', 0.4);
-    }
     if (enchi >= 1) {
       base = mixHex(base, '#E59A3E', enchi === 2 ? 0.34 : 0.22);
-    }
-    if (fire === 1) {
-      base = mixHex(base, '#F2D68A', 0.22);
-      patternSecondary = mixHex(patternSecondary, '#FFF3D4', 0.35);
     }
   }
 
@@ -1796,6 +1720,7 @@ function derivePalette(
   }
 
   // Blend active visual Workshop / local Gene Pack palettes BEFORE melanin/albino/invert filters
+  let appliedModPaletteCount = 0;
   if (modAlleles) {
     const hasCorePigment = hasPriorPigment || hasElemental || appliedBuiltinPaletteCount > 0;
     const modEntries = Object.entries(modAlleles).sort(([a], [b]) => a.localeCompare(b));
@@ -1806,6 +1731,7 @@ function derivePalette(
       if (!modLoc) continue;
       const { spec } = modLoc;
       if (spec.mode === 'recessive' && count < 2) continue;
+      appliedModPaletteCount++;
       const pal = count === 2 && spec.palette2x ? spec.palette2x : spec.palette1x;
       const rawW = clamp(pal.pigmentWeight ?? (count === 2 ? 0.88 : 0.76), 0.2, 1);
       // Solo custom genes take full palette fidelity (avoiding wild-type brown bleed into bright patterns/heads)
@@ -1868,38 +1794,83 @@ function derivePalette(
     mottleStrength = intrinsicMottle.strength;
   }
 
+  const isClassicBase =
+    !hasElemental &&
+    milksnake === 0 &&
+    !sunset &&
+    banana === 0 &&
+    !raindrop &&
+    !isStrongMelanistic &&
+    appliedBuiltinPaletteCount === 0 &&
+    appliedModPaletteCount === 0;
+
+  // --- Layer 3: Dermal Chromatophore Unit (DCU) Biological Filters ---
+  // Universal Fire vibrancy filter: boosts chromatic saturation & cleans muddy melanin across ANY palette!
+  if (fire === 1 && !bel && !blackEl && !ivory) {
+    base = applyFireVibrancyDcu(base, 'base');
+    patternPrimary = applyFireVibrancyDcu(patternPrimary, 'primary');
+    patternSecondary = applyFireVibrancyDcu(patternSecondary, 'secondary');
+    headBlush = applyFireVibrancyDcu(headBlush, 'head');
+    if (accentColor) accentColor = applyFireVibrancyDcu(accentColor, 'accent');
+    if (mottleColorA) mottleColorA = applyFireVibrancyDcu(mottleColorA, 'base');
+    if (mottleColorB) mottleColorB = applyFireVibrancyDcu(mottleColorB, 'base');
+  }
+
+  // Universal Pastel filter: lifts leucophore brightness, softens melanin, strong blushing
+  // across ANY palette (Classic -> lemon-gold; Milk Band -> ivory/slate/coral; Green Tree -> mint; Water -> sky-aqua!)
+  if (pastel >= 1 && !bel && !blackEl && !ivory) {
+    const isSuper = pastel === 2;
+    base = applyPastelDcu(base, { isSuper, role: 'base', isClassicBase });
+    patternPrimary = applyPastelDcu(patternPrimary, { isSuper, role: 'primary', isClassicBase });
+    patternSecondary = applyPastelDcu(patternSecondary, { isSuper, role: 'secondary', isClassicBase });
+    headBlush = applyPastelDcu(headBlush, { isSuper, role: 'head', isClassicBase });
+    if (accentColor) {
+      accentColor = applyPastelDcu(accentColor, { isSuper, role: 'accent', isClassicBase });
+    }
+    if (mottleColorA) {
+      mottleColorA = applyPastelDcu(mottleColorA, { isSuper, role: 'base', isClassicBase: false });
+    }
+    if (mottleColorB) {
+      mottleColorB = applyPastelDcu(mottleColorB, { isSuper, role: 'base', isClassicBase: false });
+    }
+    if (!albino && !lavenderAlbino) {
+      eyeIris = isSuper ? '#77A876' : '#7C9E6C';
+    }
+  }
+
   const preAlbinoBase = base;
 
-  // --- Layer 3: Melanin, Xanthophore & Contrast Biological Filters ---
   if (axanthic) {
-    // Strips yellow/red xanthophores into cool monochrome silver/charcoal/ice tones
-    if (!hasElemental && banana === 0 && !albino && !lavenderAlbino) {
-      base = desertGhost ? '#E5E8EC' : pastel >= 1 ? '#D3D7DC' : '#A9B0B8';
-      patternPrimary = clown || ghi >= 1 ? '#20242A' : '#353A42';
-      patternSecondary = '#ECEFF2';
-      belly = '#F4F6F8';
-      outline = '#1B1F24';
-      eyeIris = '#8F9AA6';
-      eyePupil = '#111418';
-      headBlush = pastel >= 1 ? '#E1E5EA' : '#969DA6';
-    } else {
-      base = desaturateHex(base, 0.82, 0.35);
-      patternPrimary = desaturateHex(patternPrimary, 0.85, 0.25);
-      patternSecondary = desaturateHex(patternSecondary, 0.85, 0.25);
-      headBlush = desaturateHex(headBlush, 0.82, 0.25);
-      outline = desaturateHex(outline, 0.9, 0.1);
-      eyeIris = desaturateHex(eyeIris, 0.85, 0.2);
-      if (accentColor) accentColor = desaturateHex(accentColor, 0.88, 0.2);
+    // True Axanthism (DCU): suppresses Xanthophores (yellow) & Erythrophores (red/orange)
+    // across ALL zones (including accent & mods) while leaving Melanophores, Iridophores (blue/green->blue!),
+    // and Leucophores untouched!
+    const xanKeep = sunset ? 0.16 : 0.08;
+    const eryKeep = sunset ? 0.22 : 0.1;
+    base = applyAxanthicDcu(base, { xanKeep, eryKeep, coolBias: 0.05 });
+    patternPrimary = applyAxanthicDcu(patternPrimary, { xanKeep, eryKeep, coolBias: 0.03 });
+    patternSecondary = applyAxanthicDcu(patternSecondary, { xanKeep, eryKeep, coolBias: 0.04 });
+    headBlush = applyAxanthicDcu(headBlush, { xanKeep, eryKeep, coolBias: 0.04 });
+    outline = applyAxanthicDcu(outline, { xanKeep: 0.05, eryKeep: 0.05, coolBias: 0.02 });
+    eyeIris = applyAxanthicDcu(eyeIris, { xanKeep: 0.08, eryKeep: 0.08, coolBias: 0.04 });
+    if (accentColor) {
+      accentColor = applyAxanthicDcu(accentColor, { xanKeep, eryKeep, coolBias: 0.04 });
+    }
+    if (mottleColorA) {
+      mottleColorA = applyAxanthicDcu(mottleColorA, { xanKeep, eryKeep, coolBias: 0.04 });
+    }
+    if (mottleColorB) {
+      mottleColorB = applyAxanthicDcu(mottleColorB, { xanKeep, eryKeep, coolBias: 0.04 });
     }
   }
 
   if (hypo && !albino && !lavenderAlbino) {
-    // Hypomelanistic smoky pastel wash over any underlying palette
-    base = mixHex(base, '#E8CBB0', hasElemental ? 0.38 : 0.72);
-    patternPrimary = mixHex(patternPrimary, '#8C7C70', 0.65);
-    patternSecondary = mixHex(patternSecondary, '#F5E8D6', 0.65);
-    outline = mixHex(outline, '#66584E', 0.6);
-    headBlush = mixHex(headBlush, '#EEDBC4', 0.6);
+    // Hypomelanistic DCU filter: reduces dark melanin uniformly across any palette
+    base = applyHypoDcu(base, 'base');
+    patternPrimary = applyHypoDcu(patternPrimary, 'primary');
+    patternSecondary = applyHypoDcu(patternSecondary, 'secondary');
+    outline = applyHypoDcu(outline, 'outline');
+    headBlush = applyHypoDcu(headBlush, 'head');
+    if (accentColor) accentColor = applyHypoDcu(accentColor, 'accent');
   }
 
   if (ultramel && !albino && !lavenderAlbino) {
@@ -1923,72 +1894,56 @@ function derivePalette(
   }
 
   if (desertGhost && !albino && !lavenderAlbino) {
-    // High-contrast clean brightening without browning
-    base = mixHex(base, '#FFF4C8', hasElemental ? 0.22 : 0.45);
-    patternPrimary = mixHex(patternPrimary, '#171412', hasElemental ? 0.35 : 0.72);
-    patternSecondary = mixHex(patternSecondary, '#FFF9E6', 0.6);
+    // High-contrast clean DCU brightening without browning
+    base = applyDesertGhostDcu(base, 'base');
+    patternPrimary = applyDesertGhostDcu(patternPrimary, 'primary');
+    patternSecondary = applyDesertGhostDcu(patternSecondary, 'secondary');
+    headBlush = applyDesertGhostDcu(headBlush, 'head');
+    if (accentColor) accentColor = applyDesertGhostDcu(accentColor, 'accent');
   }
 
   if (albino && axanthic) {
-    // Snow (Albino + Axanthic)
+    // Snow (Albino + Axanthic: zero melanin + suppressed xantho/erythro; structural blue Iri stays pale ice!)
     isAlbino = true;
-    base = hasElemental ? mixHex(desaturateHex(base, 0.85, 0.2), '#F7F2E8', 0.72) : '#F7F2E8';
-    patternPrimary = '#E3D5E8';
-    patternSecondary = '#FFFDF8';
+    base = applyAlbinoDcu(base, { lavenderTint: false });
+    patternPrimary = applyAlbinoDcu(patternPrimary, { isPatternChannel: true, lavenderTint: false });
+    patternSecondary = applyAlbinoDcu(patternSecondary, { lavenderTint: false });
     belly = '#FFFDF9';
     outline = '#BBA9B8';
     eyeIris = '#F06A83';
     eyePupil = '#8E1730';
-    headBlush = '#FBF5FA';
-    if (accentColor) accentColor = mixHex(desaturateHex(accentColor, 0.75), '#F2DCE8', 0.55);
+    headBlush = applyAlbinoDcu(headBlush, { lavenderTint: false });
+    if (accentColor) accentColor = applyAlbinoDcu(accentColor, { lavenderTint: false });
   } else if (lavenderAlbino) {
-    // Lavender Albino: removes melanin across ALL channels while tinting amelanistic white toward soft orchid-lavender
+    // Lavender Albino (DCU): removes melanin across ALL channels + soft violet-iridophore tint in former darks
     isAlbino = true;
-    const lavYellow = '#F7B44A';
-    const lavWhite = '#DCC6EE';
-    base = removeMelaninColor(preAlbinoBase, { whiteTarget: '#FBF2FF', yellowTarget: lavYellow });
-    patternPrimary = mixHex(
-      removeMelaninColor(patternPrimary, { whiteTarget: lavWhite, yellowTarget: lavYellow, isPatternChannel: true }),
-      lavWhite,
-      0.55
-    );
-    patternSecondary = removeMelaninColor(patternSecondary, { whiteTarget: '#FFF4E0', yellowTarget: '#FFE39E' });
+    base = applyAlbinoDcu(preAlbinoBase, { lavenderTint: true });
+    patternPrimary = applyAlbinoDcu(patternPrimary, { isPatternChannel: true, lavenderTint: true });
+    patternSecondary = applyAlbinoDcu(patternSecondary, { lavenderTint: true });
     belly = '#FAF4FF';
     outline = '#B47933';
-    headBlush = mixHex(removeMelaninColor(headBlush, { whiteTarget: '#EBD9F7', yellowTarget: '#FFE39E' }), '#EBD9F7', 0.45);
-    if (accentColor) accentColor = mixHex(removeMelaninColor(accentColor, { whiteTarget: '#F5D6E8', yellowTarget: '#FF9E6B' }), '#F29BB8', 0.4);
+    headBlush = applyAlbinoDcu(headBlush, { lavenderTint: true });
+    if (accentColor) accentColor = applyAlbinoDcu(accentColor, { lavenderTint: true });
     if (mottleColorA && mottleColorB) {
-      mottleColorA = removeMelaninColor(mottleColorA, { whiteTarget: '#FBF2FF', yellowTarget: lavYellow });
-      mottleColorB = removeMelaninColor(mottleColorB, { whiteTarget: '#FBF2FF', yellowTarget: lavYellow });
+      mottleColorA = applyAlbinoDcu(mottleColorA, { lavenderTint: true });
+      mottleColorB = applyAlbinoDcu(mottleColorB, { lavenderTint: true });
     }
     eyeIris = '#F05988';
     eyePupil = '#7D1032';
   } else if (albino) {
-    // Unified biological melanin-removal Albino: strips dark melanin to crisp ivory-white while preserving
-    // underlying xanthophores & chromatic hues across Classic, Sunset, Water, Lava, Cobblestone, etc.!
+    // Unified biological melanin-removal Albino (DCU): strips dark melanin to crisp ivory-white while preserving
+    // underlying xanthophores, erythrophores (Milk Band scarlet!), and iridophores (Water/Emerald!)
     isAlbino = true;
-    const brightYellow =
-      banana >= 1 ? '#FFF08A' : pastel >= 1 ? '#FFE76B' : enchi >= 1 ? '#FFBF47' : '#F9D65C';
-    const whiteBand = spider || sunset || tidal >= 1 ? '#FFFDF6' : '#FFF5E0';
-    base = removeMelaninColor(preAlbinoBase, { whiteTarget: whiteBand, yellowTarget: brightYellow });
-    patternPrimary = removeMelaninColor(patternPrimary, {
-      whiteTarget: whiteBand,
-      yellowTarget: brightYellow,
-      isPatternChannel: true,
-    });
-    patternSecondary = removeMelaninColor(patternSecondary, {
-      whiteTarget: '#FFFDF6',
-      yellowTarget: '#F4B44E',
-    });
+    base = applyAlbinoDcu(preAlbinoBase);
+    patternPrimary = applyAlbinoDcu(patternPrimary, { isPatternChannel: true });
+    patternSecondary = applyAlbinoDcu(patternSecondary);
     belly = '#FFFDF7';
     outline = mixHex('#C9892C', base, 0.35);
-    headBlush = removeMelaninColor(headBlush, { whiteTarget: '#FFF8E8', yellowTarget: '#FFF0B8' });
-    if (accentColor) {
-      accentColor = removeMelaninColor(accentColor, { whiteTarget: '#FFF2E6', yellowTarget: '#FF845C' });
-    }
+    headBlush = applyAlbinoDcu(headBlush);
+    if (accentColor) accentColor = applyAlbinoDcu(accentColor);
     if (mottleColorA && mottleColorB) {
-      mottleColorA = removeMelaninColor(mottleColorA, { whiteTarget: whiteBand, yellowTarget: brightYellow });
-      mottleColorB = removeMelaninColor(mottleColorB, { whiteTarget: whiteBand, yellowTarget: brightYellow });
+      mottleColorA = applyAlbinoDcu(mottleColorA);
+      mottleColorB = applyAlbinoDcu(mottleColorB);
     }
     eyeIris = '#F25A74';
     eyePupil = '#8C1028';
@@ -2192,15 +2147,26 @@ export function deriveSkinPhenotypeSpec(
     params.localWidthVariation += 0.08;
   }
   if (fire === 1) {
-    params.blush += 0.3;
-    params.flankFlame += 0.45;
-    params.coverage -= 0.03;
-    params.regionalCoherence += 0.12;
+    // Fire: pure math pattern cleaner & vibrancy enhancer (reduces noise, lowers coverage so weaker
+    // interior eyes naturally erode without discrete eyeCount overrides, reduces speckling)
+    params.blush += 0.28;
+    params.flankFlame += 0.42;
+    params.coverage -= 0.08;
+    params.warpStrength *= 0.62;
+    params.regionalCoherence += 0.16;
   }
   if (yellowbelly === 1) {
-    params.flankFlame += 0.52;
-    params.blush += 0.14;
+    // Yellow Belly: increases individual variation + adds interior color bleeding/feathering
+    // (crisp touching edges, lightening inside dark pools + subtle checkering inside light flank zones)
+    const ybVar = seededFloat(polygenicSeed, 31);
+    params.localWidthVariation += 0.16 + ybVar * 0.12;
+    params.flankFlame += 0.48 + ybVar * 0.16;
+    params.blush += 0.18;
     params.baseTaper -= 0.1;
+    params.darkInteriorBleed = Math.max(params.darkInteriorBleed, 0.56 + ybVar * 0.26);
+    params.darkBleedFocus = -0.58; // Flank / belly-edge focused rising flames inside dark pools
+    params.lightInteriorBleed = Math.max(params.lightInteriorBleed, 0.34 + ybVar * 0.22);
+    params.lightBleedFocus = -0.65; // Checkered belly-edge toning inside light flank zones
   }
   if (banana >= 1) {
     params.blush += 0.25;
@@ -2269,25 +2235,24 @@ export function deriveSkinPhenotypeSpec(
 
   // Mid-band keyholes: Mojave & Lesser
   if (mojave === 1 && !bel) {
-    // Crisp single-eye keyhole silhouette: pinched neck, cleaner rounded crown, uniform rhythm
-    params.coverage -= 0.05;
+    // Universal Mojave transfer curve: widens dark contrast, narrows light contrast area,
+    // adds flank flaming, and folds a crisp Valley-Peak dark spot inside deep light valleys
+    // (Dark -> narrow Light -> Dark Spot -> narrow Light -> Dark) across ANY underlying heightmap!
+    params.coverage += 0.06;
+    params.edgeSoftness = Math.max(0.028, params.edgeSoftness - 0.018);
+    params.valleyPeakStrength = Math.max(params.valleyPeakStrength, 0.88);
+    params.valleyPeakWidth = 0.23;
+    params.valleyRadialFalloff = Math.max(params.valleyRadialFalloff, 0.35);
+    params.flankFlame += 0.36;
     params.eyeCount = Math.min(params.eyeCount, 1);
-    params.eyeStrength = 0.85;
+    params.eyeStrength = 0.88;
     params.symmetry += 0.34;
-    params.blush += 0.2;
+    params.blush += 0.18;
     params.widthContrast = 0.18;
     params.baseTaper = 0.84;
     params.crownNotch = 0.22;
     params.localWidthVariation = 0.34;
     params.regionalCoherence = 0.62;
-    // Universal keyhole-ring modulation so Mojave reshapes blended/custom fields into rhythmic keyhole clusters
-    contributions.push({
-      field: 'radial_rings',
-      operation: 'modulate',
-      strength: 0.34,
-      frequency: 0.92,
-      params: { style: 0 },
-    });
   }
   if (lesser === 1 && !bel) {
     // Heavily blushed puzzle pattern with wider, softer alien heads
@@ -2768,15 +2733,19 @@ export function deriveSkinPhenotypeSpec(
   }
 
   if (milksnake >= 1 && !cobblestone) {
-    params.accentBandStrength = milksnake === 2 ? 1.0 : 0.9;
-    params.coverage -= 0.14;
-    params.dorsalBias = Math.min(params.dorsalBias, -0.32);
-    params.edgeSoftness = 0.032;
-    // Modulates the cellular network into tricolor cream/black/scarlet rings while letting base genetics show through
+    // Milk Band Base Heightmap Generator (`blend` replaces fallback Classic Voronoi cleanly!)
+    // + universal 3-Tone Split (`accentBandStrength`) so Mojave, Pastel, Axanthic, Albino, etc.
+    // transform the Milk Band heightmap directly with zero Classic Voronoi ghosting!
+    params.accentBandStrength = milksnake === 2 ? 1.0 : 0.92;
+    params.coverage = clamp(params.coverage + 0.06, 0.52, 0.72);
+    params.dorsalBias = Math.max(params.dorsalBias, 0);
+    params.edgeSoftness = Math.min(params.edgeSoftness, 0.032);
+    params.eyeCount = 0;
+    params.eyeStrength = 0;
     contributions.push({
       field: 'transverse_waves',
-      operation: 'modulate',
-      strength: milksnake === 2 ? 0.95 : 0.86,
+      operation: 'blend',
+      strength: milksnake === 2 ? 0.98 : 0.95,
       frequency: milksnake === 2 ? 1.15 : 0.95,
     });
   }
@@ -2859,9 +2828,12 @@ export function deriveSkinPhenotypeSpec(
     const def = LOCUS_DEFINITIONS[loc];
     if (def.mode === 'recessive' && count < 2) continue;
     const fSpec = count === 2 && ov.field2x ? ov.field2x : ov.field1x;
-    const built = buildBuiltinFieldContribution(loc, fSpec, ov);
-    contributions.push(built.contribution);
-    if (built.customMapId) customMapId = built.customMapId;
+    // Skip redundant 'voronoi_network' blend when tweaking Core Voronoi parameters in place
+    if (!(fSpec.field === 'voronoi_network' && fSpec.operation === 'blend')) {
+      const built = buildBuiltinFieldContribution(loc, fSpec, ov);
+      contributions.push(built.contribution);
+      if (built.customMapId) customMapId = built.customMapId;
+    }
     applyBuiltinParamOverrides(params, fSpec.paramOverrides);
   }
 
@@ -2877,8 +2849,10 @@ export function deriveSkinPhenotypeSpec(
       const { spec } = modLoc;
       if (spec.mode === 'recessive' && count < 2) continue;
       const fieldSpec = count === 2 && spec.field2x ? spec.field2x : spec.field1x;
-      const built = buildModFieldContribution(modLoc.packId, fieldSpec);
-      contributions.push(built.contribution);
+      const built = buildModFieldContributions(modLoc.packId, fieldSpec);
+      for (const contrib of built.contributions) {
+        contributions.push(contrib);
+      }
       if (built.customMapId) customMapId = built.customMapId;
       if (spec.headTextureKey) headMapId = makeModTextureId(modLoc.packId, spec.headTextureKey);
       if (fieldSpec.paramOverrides) {
@@ -2886,6 +2860,12 @@ export function deriveSkinPhenotypeSpec(
         if (typeof po.coverage === 'number') params.coverage = params.coverage * 0.35 + po.coverage * 0.65;
         if (typeof po.frequency === 'number') params.frequency = params.frequency * 0.35 + po.frequency * 0.65;
         if (typeof po.aspectRatio === 'number') params.aspectRatio = params.aspectRatio * 0.35 + po.aspectRatio * 0.65;
+        if (typeof po.edgeSoftness === 'number') params.edgeSoftness = params.edgeSoftness * 0.3 + po.edgeSoftness * 0.7;
+        if (typeof po.dorsalBias === 'number') {
+          params.dorsalBias = Math.abs(po.dorsalBias) > Math.abs(params.dorsalBias) ? po.dorsalBias : params.dorsalBias;
+        }
+        if (po.dorsalBiasRegion) params.dorsalBiasRegion = po.dorsalBiasRegion;
+        if (typeof po.symmetry === 'number') params.symmetry = Math.max(params.symmetry, po.symmetry);
         if (typeof po.warpStrength === 'number') params.warpStrength = Math.max(params.warpStrength, po.warpStrength);
         if (typeof po.blush === 'number') params.blush = Math.max(params.blush, po.blush);
         if (typeof po.flankFlame === 'number') params.flankFlame = Math.max(params.flankFlame, po.flankFlame);
@@ -2896,18 +2876,46 @@ export function deriveSkinPhenotypeSpec(
         if (typeof po.accentBandStrength === 'number') {
           params.accentBandStrength = Math.max(params.accentBandStrength, po.accentBandStrength);
         }
+        if (typeof po.valleyPeakStrength === 'number') {
+          params.valleyPeakStrength = Math.max(params.valleyPeakStrength, po.valleyPeakStrength);
+        }
+        if (typeof po.valleyPeakWidth === 'number') {
+          params.valleyPeakWidth = po.valleyPeakWidth;
+        }
+        if (typeof po.valleyRadialFalloff === 'number') {
+          params.valleyRadialFalloff = Math.max(params.valleyRadialFalloff, po.valleyRadialFalloff);
+        }
+        if (typeof po.darkInteriorBleed === 'number') {
+          params.darkInteriorBleed = Math.max(params.darkInteriorBleed, po.darkInteriorBleed);
+        }
+        if (typeof po.darkBleedFocus === 'number') {
+          params.darkBleedFocus = po.darkBleedFocus;
+        }
+        if (typeof po.lightInteriorBleed === 'number') {
+          params.lightInteriorBleed = Math.max(params.lightInteriorBleed, po.lightInteriorBleed);
+        }
+        if (typeof po.lightBleedFocus === 'number') {
+          params.lightBleedFocus = po.lightBleedFocus;
+        }
       }
     }
+  }
+
+  // Post-gene Fire cleanup pass: reduces noise & speckling across all combined genes (Banana, GHI, Leopard, etc.)
+  if (fire === 1 && !bel && !blackEl && !ivory) {
+    params.speckleAmount *= 0.35;
+    params.warpStrength *= 0.82;
   }
 
   // Post-morph individual expression nudge so even fixed-target morphs (Monsoon, Stripes, Clown, etc.)
   // exhibit authentic low-to-high polygenic individuality across seeds without changing morph identity
   if (!bel && !blackEl && !ivory) {
-    const postCov = (seededFloat(polygenicSeed, 54) - 0.5) * 0.06;
-    const postFreq = 1 + (seededFloat(polygenicSeed, 55) - 0.5) * 0.14;
-    const postWarp = (seededFloat(polygenicSeed, 56) - 0.5) * 0.1;
-    const postBlush = (seededFloat(polygenicSeed, 57) - 0.5) * 0.14;
-    const postFlame = (seededFloat(polygenicSeed, 58) - 0.5) * 0.14;
+    const varScale = yellowbelly === 1 ? 1.55 : 1.0;
+    const postCov = (seededFloat(polygenicSeed, 54) - 0.5) * 0.06 * varScale;
+    const postFreq = 1 + (seededFloat(polygenicSeed, 55) - 0.5) * 0.14 * varScale;
+    const postWarp = (seededFloat(polygenicSeed, 56) - 0.5) * 0.1 * varScale;
+    const postBlush = (seededFloat(polygenicSeed, 57) - 0.5) * 0.14 * varScale;
+    const postFlame = (seededFloat(polygenicSeed, 58) - 0.5) * 0.14 * varScale;
     params.coverage += postCov;
     params.frequency *= postFreq;
     params.warpStrength += postWarp;
@@ -2921,28 +2929,37 @@ export function deriveSkinPhenotypeSpec(
     }
   }
 
-  // Final safe clamps across the continuous phenotype space
-  params.coverage = clamp(params.coverage, 0.14, 0.88);
-  params.frequency = clamp(params.frequency, 0.55, 2.0);
-  params.aspectRatio = clamp(params.aspectRatio, 0.5, 2.4);
-  params.warpStrength = clamp(params.warpStrength, 0, 1.0);
-  params.dorsalBias = clamp(params.dorsalBias, -0.5, 1.0);
-  params.symmetry = clamp(params.symmetry, 0, 1.0);
-  params.widthContrast = clamp(params.widthContrast, 0, 1.0);
-  params.baseTaper = clamp(params.baseTaper, 0, 1.0);
-  params.crownNotch = clamp(params.crownNotch, 0, 1.0);
-  params.localWidthVariation = clamp(params.localWidthVariation, 0, 1.0);
-  params.regionalCoherence = clamp(params.regionalCoherence, 0, 1.0);
-  params.eyeCount = clamp(params.eyeCount, 0, 2);
-  params.eyeStrength = clamp(params.eyeStrength, 0, 1);
-  params.edgeSoftness = clamp(params.edgeSoftness, 0.02, 0.24);
-  params.blush = clamp(params.blush, 0, 1);
-  params.flankFlame = clamp(params.flankFlame, 0, 1);
-  params.calicoRise = clamp(params.calicoRise, 0, 1);
-  params.piebaldAmount = clamp(params.piebaldAmount, 0, 1);
-  params.speckleAmount = clamp(params.speckleAmount, 0, 1);
-  params.accentBandStrength = clamp(params.accentBandStrength, 0, 1);
-  params.scaleRelief = clamp(params.scaleRelief, 0, 1);
+  // Final divide-by-zero & NaN safety guards (intentionally uncapped so Dev Gene Editor / Gene Studio
+  // users can push parameters past normal slider ranges freely without artificial ceiling clamps)
+  const safeNum = (v: number, fallback: number) => (Number.isFinite(v) ? v : fallback);
+  params.coverage = clamp(safeNum(params.coverage, 0.54), 0.01, 0.99);
+  params.frequency = Math.max(0.05, safeNum(params.frequency, 1.0));
+  params.aspectRatio = Math.max(0.05, safeNum(params.aspectRatio, 1.0));
+  params.warpStrength = Math.max(0, safeNum(params.warpStrength, 0.24));
+  params.dorsalBias = safeNum(params.dorsalBias, 0);
+  params.symmetry = Math.max(0, safeNum(params.symmetry, 0.18));
+  params.widthContrast = Math.max(0, safeNum(params.widthContrast, 0.34));
+  params.baseTaper = Math.max(0, safeNum(params.baseTaper, 0.66));
+  params.crownNotch = Math.max(0, safeNum(params.crownNotch, 0.58));
+  params.localWidthVariation = Math.max(0, safeNum(params.localWidthVariation, 0.56));
+  params.regionalCoherence = Math.max(0, safeNum(params.regionalCoherence, 0.42));
+  params.eyeCount = clamp(safeNum(params.eyeCount, 2), 0, 2);
+  params.eyeStrength = Math.max(0, safeNum(params.eyeStrength, 0.85));
+  params.edgeSoftness = Math.max(0.002, safeNum(params.edgeSoftness, 0.065));
+  params.blush = Math.max(0, safeNum(params.blush, 0.2));
+  params.flankFlame = Math.max(0, safeNum(params.flankFlame, 0.16));
+  params.calicoRise = clamp(safeNum(params.calicoRise, 0), 0, 1);
+  params.piebaldAmount = clamp(safeNum(params.piebaldAmount, 0), 0, 1);
+  params.speckleAmount = Math.max(0, safeNum(params.speckleAmount, 0));
+  params.accentBandStrength = Math.max(0, safeNum(params.accentBandStrength, 0));
+  params.valleyPeakStrength = Math.max(0, safeNum(params.valleyPeakStrength, 0));
+  params.valleyPeakWidth = Math.max(0, safeNum(params.valleyPeakWidth, DEFAULT_VALLEY_RADIUS));
+  params.valleyRadialFalloff = Math.max(0, safeNum(params.valleyRadialFalloff, 0));
+  params.darkInteriorBleed = Math.max(0, safeNum(params.darkInteriorBleed, 0));
+  params.darkBleedFocus = safeNum(params.darkBleedFocus, 0);
+  params.lightInteriorBleed = Math.max(0, safeNum(params.lightInteriorBleed, 0));
+  params.lightBleedFocus = safeNum(params.lightBleedFocus, 0);
+  params.scaleRelief = Math.max(0, safeNum(params.scaleRelief, 0.42));
 
   return {
     generatorVersion: SKIN_GENERATOR_VERSION,

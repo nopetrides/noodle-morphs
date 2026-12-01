@@ -201,6 +201,45 @@ function drawAffineTexturedTriangle(
   ctx.restore();
 }
 
+// Reusable scratch canvas + cached opaque-alpha skin copies for seam-free translucent compositing
+let translucentScratchCanvas: HTMLCanvasElement | null = null;
+const opaqueSkinCanvasCache = new WeakMap<CachedSkinEntry, HTMLCanvasElement>();
+
+function getOpaqueSkinCanvas(entry: CachedSkinEntry): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const hit = opaqueSkinCanvasCache.get(entry);
+  if (hit && hit.width === entry.width && hit.height === entry.height) return hit;
+  const canvas = document.createElement('canvas');
+  canvas.width = entry.width;
+  canvas.height = entry.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const imgData = ctx.createImageData(entry.width, entry.height);
+  const src = entry.pixels;
+  const dst = imgData.data;
+  for (let i = 0; i < src.length; i += 4) {
+    dst[i] = src[i];
+    dst[i + 1] = src[i + 1];
+    dst[i + 2] = src[i + 2];
+    dst[i + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  opaqueSkinCanvasCache.set(entry, canvas);
+  return canvas;
+}
+
+function getTranslucentScratchCanvas(w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (!translucentScratchCanvas) {
+    translucentScratchCanvas = document.createElement('canvas');
+  }
+  const cw = Math.max(1, Math.ceil(w));
+  const ch = Math.max(1, Math.ceil(h));
+  if (translucentScratchCanvas.width < cw) translucentScratchCanvas.width = Math.min(2048, Math.max(cw, 256));
+  if (translucentScratchCanvas.height < ch) translucentScratchCanvas.height = Math.min(2048, Math.max(ch, 256));
+  return translucentScratchCanvas;
+}
+
 const BELLY_HALF_ARC = Math.asin(0.76); // ~49.5 deg cylindrical half-width of the ventral scute ribbon
 
 /**
@@ -485,8 +524,48 @@ export function renderProceduralSnake(
   ctx.clip();
 
   if (skinCanvas) {
-    // Always draw the UV-warped skin first (sliding laterally during a cylindrical belly roll)
-    renderUVWarpedSkinRibbon(ctx, spine, skinCanvas, effectiveRoll, bellyRollDir);
+    if (isTranslucent) {
+      // Render the triangle mesh at full alpha=255 onto a reusable offscreen buffer using an
+      // opaque-alpha skin copy (so 0.65px triangle overlap is 100% invisible), then composite ONCE
+      // onto the main canvas at bodyOpacity — eliminating all visible mesh triangle seam lines!
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < loop.length; i++) {
+        const pt = loop[i];
+        if (pt.x < minX) minX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+      const pad = 4;
+      const ox = Math.floor(minX - pad);
+      const oy = Math.floor(minY - pad);
+      const bw = Math.ceil(maxX - minX + pad * 2);
+      const bh = Math.ceil(maxY - minY + pad * 2);
+      const scratch = getTranslucentScratchCanvas(bw, bh);
+      const opaqueSkin = getOpaqueSkinCanvas(cachedSkin);
+      const sctx = scratch?.getContext('2d');
+      if (scratch && opaqueSkin && sctx && bw > 0 && bh > 0 && bw <= scratch.width && bh <= scratch.height) {
+        sctx.save();
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.clearRect(0, 0, bw, bh);
+        sctx.translate(-ox, -oy);
+        sctx.globalCompositeOperation = 'source-over';
+        renderUVWarpedSkinRibbon(sctx, spine, opaqueSkin, effectiveRoll, bellyRollDir);
+        sctx.restore();
+        ctx.save();
+        ctx.globalAlpha = bodyOpacity;
+        ctx.drawImage(scratch, 0, 0, bw, bh, ox, oy, bw, bh);
+        ctx.restore();
+      } else {
+        renderUVWarpedSkinRibbon(ctx, spine, skinCanvas, effectiveRoll, bellyRollDir);
+      }
+    } else {
+      // Always draw the UV-warped skin first (sliding laterally during a cylindrical belly roll)
+      renderUVWarpedSkinRibbon(ctx, spine, skinCanvas, effectiveRoll, bellyRollDir);
+    }
   }
 
   if (effectiveRoll > 0.001 && debugStage === 'final') {

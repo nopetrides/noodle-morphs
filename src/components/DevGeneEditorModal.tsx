@@ -39,13 +39,16 @@ import {
 } from '../game/genetics';
 import type { ModGrayscaleTexture } from '../game/modPacks';
 import type {
+  DorsalBiasRegion,
   FieldOperation,
   InheritanceMode,
   LocusId,
   MorphTag,
+  SkinDebugStage,
   SkinFieldParams,
   SkinFieldPrimitiveId,
 } from '../game/types';
+import { EditableSlider } from './EditableSlider';
 import { MiniSnakeCanvas } from './MiniSnakeCanvas';
 import { MorphSimulatorPanel } from './MorphSimulatorPanel';
 
@@ -107,6 +110,20 @@ const FIELD_OPS: FieldOperation[] = [
   'modulate',
   'subtract',
   'warp',
+];
+
+const DEV_DRAW_MODES: Array<{ id: SkinDebugStage; label: string }> = [
+  { id: 'final', label: 'Final' },
+  { id: 'raw_field', label: 'Raw Field' },
+  { id: 'pigment_mask', label: 'Pigment' },
+  { id: 'scale_map', label: 'Scales' },
+];
+
+const DORSAL_REGION_OPTIONS: Array<{ id: DorsalBiasRegion; label: string }> = [
+  { id: 'all', label: 'All Spine' },
+  { id: 'head', label: 'Head / Neck' },
+  { id: 'central', label: 'Central Body' },
+  { id: 'tail', label: 'Tail' },
 ];
 
 function cloneOverridesFile(file: BuiltinGeneOverridesFile): BuiltinGeneOverridesFile {
@@ -186,6 +203,8 @@ function extractFieldBaseline(
     ...(firstContrib?.params ? { params: { ...firstContrib.params } } : {}),
     paramOverrides: {
       coverage: Number(spec.params.coverage.toFixed(2)),
+      frequency: Number(spec.params.frequency.toFixed(2)),
+      aspectRatio: Number(spec.params.aspectRatio.toFixed(2)),
       warpStrength: Number(spec.params.warpStrength.toFixed(2)),
       blush: Number(spec.params.blush.toFixed(2)),
       flankFlame: Number(spec.params.flankFlame.toFixed(2)),
@@ -193,11 +212,29 @@ function extractFieldBaseline(
       scaleRelief: Number(spec.params.scaleRelief.toFixed(2)),
       edgeSoftness: Number(spec.params.edgeSoftness.toFixed(3)),
       dorsalBias: Number(spec.params.dorsalBias.toFixed(2)),
+      dorsalBiasRegion: spec.params.dorsalBiasRegion ?? 'all',
+      symmetry: Number(spec.params.symmetry.toFixed(2)),
+      widthContrast: Number(spec.params.widthContrast.toFixed(2)),
+      baseTaper: Number(spec.params.baseTaper.toFixed(2)),
+      crownNotch: Number(spec.params.crownNotch.toFixed(2)),
+      localWidthVariation: Number(spec.params.localWidthVariation.toFixed(2)),
+      regionalCoherence: Number(spec.params.regionalCoherence.toFixed(2)),
+      eyeCount: spec.params.eyeCount,
+      eyeStrength: Number(spec.params.eyeStrength.toFixed(2)),
+      accentBandStrength: Number(spec.params.accentBandStrength.toFixed(2)),
+      valleyPeakStrength: Number(spec.params.valleyPeakStrength.toFixed(2)),
+      valleyPeakWidth: spec.params.valleyPeakWidth,
+      valleyRadialFalloff: Number(spec.params.valleyRadialFalloff.toFixed(2)),
+      darkInteriorBleed: Number(spec.params.darkInteriorBleed.toFixed(2)),
+      darkBleedFocus: Number(spec.params.darkBleedFocus.toFixed(2)),
+      lightInteriorBleed: Number(spec.params.lightInteriorBleed.toFixed(2)),
+      lightBleedFocus: Number(spec.params.lightBleedFocus.toFixed(2)),
     },
   };
 }
 
 export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModalProps) {
+  const [debugStage, setDebugStage] = useState<SkinDebugStage>('final');
   const initialSnapshot = useMemo(() => cloneOverridesFile(getBuiltinGeneOverridesSnapshot()), []);
   const [savedOverrides, setSavedOverrides] = useState<BuiltinGeneOverridesFile>(initialSnapshot);
   const savedOverridesRef = useRef<BuiltinGeneOverridesFile>(initialSnapshot);
@@ -449,10 +486,24 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
             ...(paramPatch ?? {}),
           },
         };
+        const next2 =
+          activeDef.mode === 'codominant' && baseF2
+            ? {
+                ...baseF2,
+                ...(paramPatch && Object.keys(paramPatch).length > 0
+                  ? {
+                      paramOverrides: {
+                        ...(baseF2.paramOverrides ?? {}),
+                        ...paramPatch,
+                      },
+                    }
+                  : {}),
+              }
+            : undefined;
         return {
           ...cur,
           field1x: next1,
-          ...(activeDef.mode === 'codominant' && baseF2 ? { field2x: baseF2 } : {}),
+          ...(next2 ? { field2x: next2 } : {}),
         };
       }
       const target2 = baseF2 ?? baseF1;
@@ -832,8 +883,10 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
             </div>
           </aside>
 
-          {/* Right Editor Form */}
-          <section className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+          {/* Right Editor Form: Pinned Previews + Scrollable Controls */}
+          <section className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {/* Pinned Top Header + Draw Modes + Live Previews */}
+            <div className="shrink-0 px-5 pt-4 pb-3 space-y-3 border-b border-[#D8BC87]/20 bg-[#1B1612]">
             {/* Selected Gene Header & Reset */}
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -873,8 +926,29 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
               )}
             </div>
 
-            {/* Live Previews */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {/* Preview Draw Mode Bar + Live Previews */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#C8BAA5]">Preview Draw Mode</span>
+                <div className="inline-flex items-center gap-1 rounded-lg bg-[#18130F] border border-[#D8BC87]/20 p-0.5">
+                  {DEV_DRAW_MODES.map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      data-testid={`dev-draw-mode-${mode.id}`}
+                      onClick={() => setDebugStage(mode.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                        debugStage === mode.id
+                          ? 'bg-[#D9A754] text-[#1A130C] font-semibold'
+                          : 'text-[#C8BAA5] hover:bg-[#2A221B]'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               <div className="rounded-xl bg-[#241E18] border border-[#D8BC87]/22 p-3 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-[#F7F1E5]">
@@ -888,12 +962,13 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                 </div>
                 <div className="flex justify-center">
                   <MiniSnakeCanvas
-                    key={`p1-${selectedLocus}-${previewRevision}`}
+                    key={`p1-${selectedLocus}`}
                     phenotype={activeDef.mode === 'recessive' ? wildPreview : preview1x}
                     width={290}
                     height={98}
                     animate={false}
                     lazy={false}
+                    debugStage={debugStage}
                     enableMagnifier
                   />
                 </div>
@@ -912,18 +987,23 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                 </div>
                 <div className="flex justify-center">
                   <MiniSnakeCanvas
-                    key={`p2-${selectedLocus}-${previewRevision}`}
+                    key={`p2-${selectedLocus}`}
                     phenotype={preview2x}
                     width={290}
                     height={98}
                     animate={false}
                     lazy={false}
+                    debugStage={debugStage}
                     enableMagnifier
                   />
                 </div>
               </div>
+              </div>
+            </div>
             </div>
 
+            {/* Scrollable Controls starting from 1. Gene Metadata */}
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
             {/* Section 1: Metadata */}
             <div className="rounded-xl bg-[#221C16] border border-[#D8BC87]/18 p-4 space-y-3">
               <div className="text-xs font-semibold text-[#F1CD82] uppercase tracking-wider">
@@ -1289,126 +1369,227 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <label className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-[#B3A490]">Field Strength</span>
-                    <span className="font-mono-code text-[#DFC086]">
-                      {effectiveField1x.strength.toFixed(2)}
-                    </span>
+              {/* Grouped Pattern Field & Transfer Controls (click any number to type uncapped values) */}
+              <div className="space-y-3 text-xs">
+                {/* Category 1: Shape & Field */}
+                <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                    Shape &amp; Field
                   </div>
-                  <input
-                    type="range"
-                    min={0.1}
-                    max={1.2}
-                    step={0.05}
-                    value={effectiveField1x.strength}
-                    onChange={(e) =>
-                      updateField('field1x', { strength: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-[#56B8B0]"
-                  />
-                </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <EditableSlider
+                      label="Field Strength"
+                      value={effectiveField1x.strength}
+                      min={0.1}
+                      max={1.2}
+                      step={0.05}
+                      onChange={(next) => updateField('field1x', { strength: next })}
+                    />
+                    <EditableSlider
+                      label="Frequency"
+                      value={effectiveField1x.frequency ?? 1}
+                      min={0.5}
+                      max={2.4}
+                      step={0.05}
+                      onChange={(next) => updateField('field1x', { frequency: next })}
+                    />
+                    <EditableSlider
+                      label="Coverage"
+                      value={effectiveField1x.paramOverrides?.coverage ?? 0.5}
+                      min={0.14}
+                      max={0.86}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { coverage: next })}
+                    />
+                    <EditableSlider
+                      label="Warp Strength"
+                      value={effectiveField1x.paramOverrides?.warpStrength ?? 0.2}
+                      min={0}
+                      max={0.95}
+                      step={0.03}
+                      onChange={(next) => updateField('field1x', {}, { warpStrength: next })}
+                    />
+                    <EditableSlider
+                      label="Edge Softness"
+                      value={effectiveField1x.paramOverrides?.edgeSoftness ?? 0.065}
+                      min={0.02}
+                      max={0.2}
+                      step={0.005}
+                      decimals={3}
+                      onChange={(next) => updateField('field1x', {}, { edgeSoftness: next })}
+                    />
+                    <EditableSlider
+                      label="Symmetry"
+                      value={effectiveField1x.paramOverrides?.symmetry ?? 0.18}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { symmetry: next })}
+                    />
+                  </div>
+                </div>
 
-                <label className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-[#B3A490]">Frequency</span>
-                    <span className="font-mono-code text-[#DFC086]">
-                      {(effectiveField1x.frequency ?? 1).toFixed(2)}
-                    </span>
+                {/* Category 2: Dorsal & Structure */}
+                <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                    Dorsal &amp; Structure
                   </div>
-                  <input
-                    type="range"
-                    min={0.5}
-                    max={2.4}
-                    step={0.05}
-                    value={effectiveField1x.frequency ?? 1}
-                    onChange={(e) =>
-                      updateField('field1x', { frequency: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-[#56B8B0]"
-                  />
-                </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <EditableSlider
+                      label="Dorsal Bias"
+                      value={effectiveField1x.paramOverrides?.dorsalBias ?? 0}
+                      min={-0.5}
+                      max={0.95}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { dorsalBias: next })}
+                    />
 
-                <label className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-[#B3A490]">Coverage</span>
-                    <span className="font-mono-code text-[#DFC086]">
-                      {(effectiveField1x.paramOverrides?.coverage ?? 0.5).toFixed(2)}
-                    </span>
+                    <label className="space-y-1">
+                      <span className="text-[#B3A490]">Dorsal Region</span>
+                      <select
+                        value={effectiveField1x.paramOverrides?.dorsalBiasRegion ?? 'all'}
+                        onChange={(e) =>
+                          updateField(
+                            'field1x',
+                            {},
+                            { dorsalBiasRegion: e.target.value as DorsalBiasRegion }
+                          )
+                        }
+                        className="w-full px-2 py-1 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 text-[#F5EFE4]"
+                      >
+                        {DORSAL_REGION_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
-                  <input
-                    type="range"
-                    min={0.14}
-                    max={0.86}
-                    step={0.02}
-                    value={effectiveField1x.paramOverrides?.coverage ?? 0.5}
-                    onChange={(e) =>
-                      updateField('field1x', {}, { coverage: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-[#56B8B0]"
-                  />
-                </label>
+                </div>
 
-                <label className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-[#B3A490]">Warp Strength</span>
-                    <span className="font-mono-code text-[#DFC086]">
-                      {(effectiveField1x.paramOverrides?.warpStrength ?? 0.2).toFixed(2)}
-                    </span>
+                {/* Category 3: Valley Spots */}
+                <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                    Valley Spots
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={0.95}
-                    step={0.03}
-                    value={effectiveField1x.paramOverrides?.warpStrength ?? 0.2}
-                    onChange={(e) =>
-                      updateField('field1x', {}, { warpStrength: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-[#56B8B0]"
-                  />
-                </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <EditableSlider
+                      label="Valley Spot"
+                      value={effectiveField1x.paramOverrides?.valleyPeakStrength ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { valleyPeakStrength: next })}
+                    />
+                    <EditableSlider
+                      label="Valley Radius"
+                      value={effectiveField1x.paramOverrides?.valleyPeakWidth ?? 0.24}
+                      min={0}
+                      max={0.75}
+                      step={0.001}
+                      decimals={3}
+                      onChange={(next) => updateField('field1x', {}, { valleyPeakWidth: next })}
+                    />
+                    <EditableSlider
+                      label="Valley Radial Darkening"
+                      value={effectiveField1x.paramOverrides?.valleyRadialFalloff ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { valleyRadialFalloff: next })}
+                    />
+                  </div>
+                </div>
 
-                <label className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-[#B3A490]">Blush</span>
-                    <span className="font-mono-code text-[#DFC086]">
-                      {(effectiveField1x.paramOverrides?.blush ?? 0.25).toFixed(2)}
-                    </span>
+                {/* Category 4: Color Split, Bleeding & Blushing */}
+                <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                    Color Split, Bleeding &amp; Blushing
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.04}
-                    value={effectiveField1x.paramOverrides?.blush ?? 0.25}
-                    onChange={(e) =>
-                      updateField('field1x', {}, { blush: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-[#56B8B0]"
-                  />
-                </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <EditableSlider
+                      label="3-Color Split"
+                      value={effectiveField1x.paramOverrides?.accentBandStrength ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { accentBandStrength: next })}
+                    />
+                    <EditableSlider
+                      label="Blush"
+                      value={effectiveField1x.paramOverrides?.blush ?? 0.25}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { blush: next })}
+                    />
+                    <EditableSlider
+                      label="Flank Flame"
+                      value={effectiveField1x.paramOverrides?.flankFlame ?? 0.16}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { flankFlame: next })}
+                    />
+                    <EditableSlider
+                      label="Dark Bleed"
+                      value={effectiveField1x.paramOverrides?.darkInteriorBleed ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { darkInteriorBleed: next })}
+                    />
+                    <EditableSlider
+                      label="Dark Bleed Focus"
+                      value={effectiveField1x.paramOverrides?.darkBleedFocus ?? 0}
+                      min={-1}
+                      max={1}
+                      step={0.05}
+                      onChange={(next) => updateField('field1x', {}, { darkBleedFocus: next })}
+                    />
+                    <EditableSlider
+                      label="Light Bleed"
+                      value={effectiveField1x.paramOverrides?.lightInteriorBleed ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { lightInteriorBleed: next })}
+                    />
+                    <EditableSlider
+                      label="Light Bleed Focus"
+                      value={effectiveField1x.paramOverrides?.lightBleedFocus ?? 0}
+                      min={-1}
+                      max={1}
+                      step={0.05}
+                      onChange={(next) => updateField('field1x', {}, { lightBleedFocus: next })}
+                    />
+                  </div>
+                </div>
 
-                <label className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-[#B3A490]">Speckling</span>
-                    <span className="font-mono-code text-[#DFC086]">
-                      {(effectiveField1x.paramOverrides?.speckleAmount ?? 0).toFixed(2)}
-                    </span>
+                {/* Category 5: Surface & Accents */}
+                <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                    Surface &amp; Accents
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.04}
-                    value={effectiveField1x.paramOverrides?.speckleAmount ?? 0}
-                    onChange={(e) =>
-                      updateField('field1x', {}, { speckleAmount: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-[#56B8B0]"
-                  />
-                </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <EditableSlider
+                      label="Speckling"
+                      value={effectiveField1x.paramOverrides?.speckleAmount ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { speckleAmount: next })}
+                    />
+                    <EditableSlider
+                      label="Scale Relief"
+                      value={effectiveField1x.paramOverrides?.scaleRelief ?? 0.42}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      onChange={(next) => updateField('field1x', {}, { scaleRelief: next })}
+                    />
+                  </div>
+                </div>
               </div>
 
               {activeDef.mode === 'codominant' && (
@@ -1490,6 +1671,7 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                   </div>
                 </div>
               )}
+            </div>
             </div>
           </section>
         </div>

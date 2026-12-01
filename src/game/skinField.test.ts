@@ -21,7 +21,7 @@ import {
   synthesizeSkinBuffer,
   unregisterGrayscaleMapField,
 } from './skinField';
-import { BoundedSkinCache } from './skinCache';
+import { BoundedSkinCache, buildSkinCacheKey } from './skinCache';
 import { buildSpineUVRibbon } from './snakeRenderer';
 import { createSpine } from './spine';
 import type { Genotype, SkinPhenotypeSpec } from './types';
@@ -109,28 +109,33 @@ test('Milk Band produces 3 distinct pigment regions (cream base, black border ri
   assert.ok(scarletPixels > 10, `Expected scarlet saddles, got ${scarletPixels}`);
 });
 
-test('Milk Band x Mojave uses composable field modulation producing distinct emergent field vs solo genes', () => {
+test('Milk Band x Mojave applies universal Valley-Peak transfer curve onto Milk Band heightmap without Voronoi ghosting', () => {
   const seed = 0.42;
   const milkSolo = deriveSkinPhenotypeSpec(withGenes({ milksnake: [1, 0] }), seed);
   const mojaveSolo = deriveSkinPhenotypeSpec(withGenes({ mojave: [1, 0] }), seed);
   const combo = deriveSkinPhenotypeSpec(withGenes({ milksnake: [1, 0], mojave: [1, 0] }), seed);
 
-  assert.equal(milkSolo.contributions[0]?.operation, 'modulate');
-  assert.equal(combo.contributions[0]?.operation, 'modulate');
+  assert.equal(milkSolo.contributions[0]?.operation, 'blend');
+  assert.equal(combo.contributions[0]?.operation, 'blend');
+  assert.ok(combo.params.valleyPeakStrength > 0.5, 'Mojave must activate Valley-Peak transfer curve');
+  assert.ok(combo.params.accentBandStrength > 0.8, 'Milk Band must preserve 3-Tone Split');
 
-  let diffFromMilk = 0;
-  let diffFromMojave = 0;
-  for (let xi = 0; xi < 60; xi++) {
-    const u = 0.16 + (xi / 59) * 0.68;
-    const sMilk = evaluateSkinPoint(u, 0.45, milkSolo, seed);
-    const sMoj = evaluateSkinPoint(u, 0.45, mojaveSolo, seed);
-    const sCombo = evaluateSkinPoint(u, 0.45, combo, seed);
-    diffFromMilk += Math.abs(sCombo.rawField - sMilk.rawField);
-    diffFromMojave += Math.abs(sCombo.rawField - sMoj.rawField);
+  let maskDiffFromMilk = 0;
+  let maskDiffFromMojave = 0;
+  let accentSum = 0;
+  for (let xi = 0; xi < 80; xi++) {
+    const u = 0.16 + (xi / 79) * 0.68;
+    const sMilk = evaluateSkinPoint(u, 0.25, milkSolo, seed);
+    const sMoj = evaluateSkinPoint(u, 0.25, mojaveSolo, seed);
+    const sCombo = evaluateSkinPoint(u, 0.25, combo, seed);
+    maskDiffFromMilk += Math.abs(sCombo.primaryMask - sMilk.primaryMask);
+    maskDiffFromMojave += Math.abs(sCombo.primaryMask - sMoj.primaryMask);
+    accentSum += sCombo.accentMask;
   }
 
-  assert.ok(diffFromMilk > 2.0, `Combo field must differ from solo Milk Band (diff=${diffFromMilk.toFixed(2)})`);
-  assert.ok(diffFromMojave > 2.0, `Combo field must differ from solo Mojave (diff=${diffFromMojave.toFixed(2)})`);
+  assert.ok(maskDiffFromMilk > 4.0, `Combo primaryMask must differ from solo Milk Band via Mojave Valley-Peak (diff=${maskDiffFromMilk.toFixed(2)})`);
+  assert.ok(maskDiffFromMojave > 4.0, `Combo primaryMask must differ from solo Mojave (diff=${maskDiffFromMojave.toFixed(2)})`);
+  assert.ok(accentSum > 5.0, `Combo must retain 3-tone scarlet accent bands (sum=${accentSum.toFixed(2)})`);
 });
 
 test('authored grayscale map fields evaluate through the common SkinField custom_map interface', () => {
@@ -156,6 +161,79 @@ test('authored grayscale map fields evaluate through the common SkinField custom
 
     assert.ok(leftHalf.rawField > 0.85, `Expected high field in left half, got ${leftHalf.rawField}`);
     assert.ok(rightHalf.rawField < 0.15, `Expected low field in right half, got ${rightHalf.rawField}`);
+  } finally {
+    unregisterGrayscaleMapField(mapId);
+  }
+});
+
+
+test('radial valley darkening favors the center of a wide light pocket over a narrow pocket', () => {
+  const mapId = 'test_radial_valley';
+  const width = 257;
+  const height = 64;
+  const centerY = 32;
+  const wideX = 80;
+  const narrowX = 160;
+  const data = new Float32Array(width * height).fill(1);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (Math.hypot(x - wideX, y - centerY) <= 11 ||
+          Math.hypot(x - narrowX, y - centerY) <= 2) {
+        data[y * width + x] = 0;
+      }
+    }
+  }
+  registerGrayscaleMapField(mapId, width, height, data);
+
+  try {
+    const spec: SkinPhenotypeSpec = {
+      generatorVersion: SKIN_GENERATOR_VERSION,
+      params: {
+        ...createDefaultSkinFieldParams(),
+        warpStrength: 0,
+        valleyPeakWidth: 0.24,
+        valleyPeakStrength: 1,
+        valleyRadialFalloff: 1,
+      },
+      contributions: [{ field: 'custom_map', operation: 'blend', strength: 1 }],
+      customMapId: mapId,
+    };
+    const { palette } = evaluatePhenotype(withGenes({}));
+    const pixels = synthesizeSkinBuffer(spec, palette, 0.5, width, height, 'pigment_mask');
+    const lightness = (x: number, y = centerY) => pixels[(y * width + x) * 4];
+    assert.ok(lightness(wideX) < 65, 'a wide pocket should have a dark core');
+    assert.ok(lightness(wideX + 5) > lightness(wideX) + 25, 'the core should feather outward');
+    assert.ok(lightness(wideX + 10) > 215, 'the wide pocket should keep a light rim');
+    assert.ok(lightness(wideX, centerY - 10) > 215, 'the rim should extend across both axes');
+    assert.ok(lightness(narrowX) > 175, 'a narrow pocket should stay light despite its zero field value');
+
+    spec.params.valleyRadialFalloff = 0;
+    const crisp = synthesizeSkinBuffer(spec, palette, 0.5, width, height, 'pigment_mask');
+    assert.equal(crisp[(centerY * width + wideX) * 4], crisp[(centerY * width + narrowX) * 4]);
+
+    const center = centerY * width + wideX;
+    const nearEdge = center + 9;
+    const renderAtRadius = (radius: number, radial: number) => {
+      const next = { ...spec, params: { ...spec.params, valleyPeakWidth: radius, valleyRadialFalloff: radial } };
+      return synthesizeSkinBuffer(next, palette, 0.5, width, height, 'pigment_mask');
+    };
+    for (const radial of [0, 1]) {
+      const zero = renderAtRadius(0, radial);
+      const tiny = renderAtRadius(0.001, radial);
+      const small = renderAtRadius(0.04, radial);
+      const normal = renderAtRadius(0.24, radial);
+      assert.equal(zero[center * 4], 236, 'radius zero should leave the center light');
+      assert.ok(tiny[center * 4] < zero[center * 4], 'a radius of 0.001 should register at the center');
+      assert.ok(small[center * 4] < tiny[center * 4], 'increasing a small radius should build the core');
+      assert.equal(small[nearEdge * 4], zero[nearEdge * 4], 'a small radius should keep the rim clear');
+      assert.ok(normal[nearEdge * 4] < small[nearEdge * 4], 'a larger radius should extend toward the rim');
+    }
+
+    const keyAtRadius = (radius: number) => {
+      const next = { ...spec, params: { ...spec.params, valleyPeakWidth: radius } };
+      return buildSkinCacheKey(next, palette, 0.5, width, height);
+    };
+    assert.notEqual(keyAtRadius(0), keyAtRadius(0.0001), 'typed radii should not round to the zero-radius cache key');
   } finally {
     unregisterGrayscaleMapField(mapId);
   }
