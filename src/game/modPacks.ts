@@ -82,6 +82,15 @@ export interface ModPaletteSpec {
   pigmentWeight?: number;
 }
 
+export interface ModFieldLayerSpec {
+  field: SkinFieldPrimitiveId;
+  operation: FieldOperation;
+  strength: number;
+  frequency?: number;
+  aspectRatio?: number;
+  phase?: number;
+}
+
 export interface ModFieldSpec {
   field: SkinFieldPrimitiveId;
   operation: FieldOperation;
@@ -94,6 +103,8 @@ export interface ModFieldSpec {
   textureKey?: string;
   /** Optional parameter tweaks applied to the skin field */
   paramOverrides?: Partial<SkinFieldParams>;
+  /** Optional 1-2 additional composable math field layers stacked on top of the primary field */
+  extraLayers?: ModFieldLayerSpec[];
 }
 
 export interface ModLocusSpec {
@@ -285,6 +296,53 @@ function validateField(
     }
   }
 
+  const sanitizedExtraLayers: ModFieldLayerSpec[] = [];
+  if (obj.extraLayers !== undefined) {
+    if (!Array.isArray(obj.extraLayers)) {
+      errors.push(`${path}.extraLayers must be an array of math field layers.`);
+    } else {
+      const capped = obj.extraLayers.slice(0, 2);
+      for (let i = 0; i < capped.length; i++) {
+        const rawLayer = capped[i];
+        if (!rawLayer || typeof rawLayer !== 'object') {
+          errors.push(`${path}.extraLayers[${i}] must be an object.`);
+          continue;
+        }
+        const lObj = rawLayer as Record<string, unknown>;
+        if (
+          typeof lObj.field !== 'string' ||
+          !VALID_PRIMITIVES.has(lObj.field as SkinFieldPrimitiveId) ||
+          lObj.field === 'custom_map'
+        ) {
+          errors.push(`${path}.extraLayers[${i}].field "${String(lObj.field)}" is not a supported math primitive.`);
+          continue;
+        }
+        if (typeof lObj.operation !== 'string' || !VALID_OPS.has(lObj.operation as FieldOperation)) {
+          errors.push(`${path}.extraLayers[${i}].operation "${String(lObj.operation)}" is not supported.`);
+          continue;
+        }
+        if (typeof lObj.strength !== 'number' || !Number.isFinite(lObj.strength)) {
+          errors.push(`${path}.extraLayers[${i}].strength must be a finite number.`);
+          continue;
+        }
+        sanitizedExtraLayers.push({
+          field: lObj.field as SkinFieldPrimitiveId,
+          operation: lObj.operation as FieldOperation,
+          strength: clamp(lObj.strength, 0, 1.35),
+          ...(typeof lObj.frequency === 'number' && Number.isFinite(lObj.frequency)
+            ? { frequency: clamp(lObj.frequency, 0.3, 3.5) }
+            : {}),
+          ...(typeof lObj.aspectRatio === 'number' && Number.isFinite(lObj.aspectRatio)
+            ? { aspectRatio: clamp(lObj.aspectRatio, 0.3, 3.0) }
+            : {}),
+          ...(typeof lObj.phase === 'number' && Number.isFinite(lObj.phase)
+            ? { phase: clamp(lObj.phase, -20, 20) }
+            : {}),
+        });
+      }
+    }
+  }
+
   return {
     field: (obj.field as SkinFieldPrimitiveId) ?? 'voronoi_network',
     operation: (obj.operation as FieldOperation) ?? 'blend',
@@ -301,6 +359,7 @@ function validateField(
     ...(Object.keys(sanitizedParams).length > 0 ? { params: sanitizedParams } : {}),
     ...(typeof obj.textureKey === 'string' ? { textureKey: obj.textureKey } : {}),
     ...(Object.keys(sanitizedOverrides).length > 0 ? { paramOverrides: sanitizedOverrides } : {}),
+    ...(sanitizedExtraLayers.length > 0 ? { extraLayers: sanitizedExtraLayers } : {}),
   };
 }
 
@@ -1120,6 +1179,30 @@ export function buildModFieldContribution(
       ...(fieldSpec.params ? { params: { ...fieldSpec.params } } : {}),
     },
     ...(customMapId ? { customMapId } : {}),
+  };
+}
+
+export function buildModFieldContributions(
+  packId: string,
+  fieldSpec: ModFieldSpec
+): { contributions: FieldContribution[]; customMapId?: string } {
+  const primary = buildModFieldContribution(packId, fieldSpec);
+  const contributions: FieldContribution[] = [primary.contribution];
+  if (fieldSpec.extraLayers && fieldSpec.extraLayers.length > 0) {
+    for (const layer of fieldSpec.extraLayers) {
+      contributions.push({
+        field: layer.field,
+        operation: layer.operation,
+        strength: layer.strength,
+        ...(layer.frequency !== undefined ? { frequency: layer.frequency } : {}),
+        ...(layer.aspectRatio !== undefined ? { aspectRatio: layer.aspectRatio } : {}),
+        ...(layer.phase !== undefined ? { phase: layer.phase } : {}),
+      });
+    }
+  }
+  return {
+    contributions,
+    ...(primary.customMapId ? { customMapId: primary.customMapId } : {}),
   };
 }
 

@@ -21,7 +21,7 @@ import {
   synthesizeSkinBuffer,
   unregisterGrayscaleMapField,
 } from './skinField';
-import { BoundedSkinCache } from './skinCache';
+import { BoundedSkinCache, buildSkinCacheKey } from './skinCache';
 import { buildSpineUVRibbon } from './snakeRenderer';
 import { createSpine } from './spine';
 import type { Genotype, SkinPhenotypeSpec } from './types';
@@ -109,28 +109,33 @@ test('Milk Band produces 3 distinct pigment regions (cream base, black border ri
   assert.ok(scarletPixels > 10, `Expected scarlet saddles, got ${scarletPixels}`);
 });
 
-test('Milk Band x Mojave uses composable field modulation producing distinct emergent field vs solo genes', () => {
+test('Milk Band x Mojave applies universal Valley-Peak transfer curve onto Milk Band heightmap without Voronoi ghosting', () => {
   const seed = 0.42;
   const milkSolo = deriveSkinPhenotypeSpec(withGenes({ milksnake: [1, 0] }), seed);
   const mojaveSolo = deriveSkinPhenotypeSpec(withGenes({ mojave: [1, 0] }), seed);
   const combo = deriveSkinPhenotypeSpec(withGenes({ milksnake: [1, 0], mojave: [1, 0] }), seed);
 
-  assert.equal(milkSolo.contributions[0]?.operation, 'modulate');
-  assert.equal(combo.contributions[0]?.operation, 'modulate');
+  assert.equal(milkSolo.contributions[0]?.operation, 'blend');
+  assert.equal(combo.contributions[0]?.operation, 'blend');
+  assert.ok(combo.params.peakInvertStrength > 0.5, 'Mojave must activate Selective Peak Inversion');
+  assert.ok(combo.params.accentBandStrength > 0.8, 'Milk Band must preserve 3-Tone Split');
 
-  let diffFromMilk = 0;
-  let diffFromMojave = 0;
-  for (let xi = 0; xi < 60; xi++) {
-    const u = 0.16 + (xi / 59) * 0.68;
-    const sMilk = evaluateSkinPoint(u, 0.45, milkSolo, seed);
-    const sMoj = evaluateSkinPoint(u, 0.45, mojaveSolo, seed);
-    const sCombo = evaluateSkinPoint(u, 0.45, combo, seed);
-    diffFromMilk += Math.abs(sCombo.rawField - sMilk.rawField);
-    diffFromMojave += Math.abs(sCombo.rawField - sMoj.rawField);
+  let maskDiffFromMilk = 0;
+  let maskDiffFromMojave = 0;
+  let accentSum = 0;
+  for (let xi = 0; xi < 80; xi++) {
+    const u = 0.16 + (xi / 79) * 0.68;
+    const sMilk = evaluateSkinPoint(u, 0.25, milkSolo, seed);
+    const sMoj = evaluateSkinPoint(u, 0.25, mojaveSolo, seed);
+    const sCombo = evaluateSkinPoint(u, 0.25, combo, seed);
+    maskDiffFromMilk += Math.abs(sCombo.primaryMask - sMilk.primaryMask);
+    maskDiffFromMojave += Math.abs(sCombo.primaryMask - sMoj.primaryMask);
+    accentSum += sCombo.accentMask;
   }
 
-  assert.ok(diffFromMilk > 2.0, `Combo field must differ from solo Milk Band (diff=${diffFromMilk.toFixed(2)})`);
-  assert.ok(diffFromMojave > 2.0, `Combo field must differ from solo Mojave (diff=${diffFromMojave.toFixed(2)})`);
+  assert.ok(maskDiffFromMilk > 4.0, `Combo primaryMask must differ from solo Milk Band via Mojave Valley-Peak (diff=${maskDiffFromMilk.toFixed(2)})`);
+  assert.ok(maskDiffFromMojave > 4.0, `Combo primaryMask must differ from solo Mojave (diff=${maskDiffFromMojave.toFixed(2)})`);
+  assert.ok(accentSum > 5.0, `Combo must retain 3-tone scarlet accent bands (sum=${accentSum.toFixed(2)})`);
 });
 
 test('authored grayscale map fields evaluate through the common SkinField custom_map interface', () => {
@@ -156,6 +161,79 @@ test('authored grayscale map fields evaluate through the common SkinField custom
 
     assert.ok(leftHalf.rawField > 0.85, `Expected high field in left half, got ${leftHalf.rawField}`);
     assert.ok(rightHalf.rawField < 0.15, `Expected low field in right half, got ${rightHalf.rawField}`);
+  } finally {
+    unregisterGrayscaleMapField(mapId);
+  }
+});
+
+
+test('radial valley darkening favors the center of a wide light pocket over a narrow pocket', () => {
+  const mapId = 'test_radial_valley';
+  const width = 257;
+  const height = 64;
+  const centerY = 32;
+  const wideX = 80;
+  const narrowX = 160;
+  const data = new Float32Array(width * height).fill(1);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (Math.hypot(x - wideX, y - centerY) <= 11 ||
+          Math.hypot(x - narrowX, y - centerY) <= 2) {
+        data[y * width + x] = 0;
+      }
+    }
+  }
+  registerGrayscaleMapField(mapId, width, height, data);
+
+  try {
+    const spec: SkinPhenotypeSpec = {
+      generatorVersion: SKIN_GENERATOR_VERSION,
+      params: {
+        ...createDefaultSkinFieldParams(),
+        warpStrength: 0,
+        peakInvertThreshold: 0.72,
+        peakInvertFeather: 0.07,
+        peakInvertStrength: 1,
+        peakInvertValley: 0,
+      },
+      contributions: [{ field: 'custom_map', operation: 'blend', strength: 1 }],
+      customMapId: mapId,
+    };
+    const { palette } = evaluatePhenotype(withGenes({}));
+    const pixels = synthesizeSkinBuffer(spec, palette, 0.5, width, height, 'pigment_mask');
+    const lightness = (x: number, y = centerY) => pixels[(y * width + x) * 4];
+    assert.ok(lightness(wideX) < 65, 'peak exceeding inversion threshold should invert to dark eye');
+
+    // Raising threshold above 1.0 + feather removes the inverted eye cleanly
+    const highThresh = synthesizeSkinBuffer(
+      { ...spec, params: { ...spec.params, peakInvertThreshold: 1.15 } },
+      palette,
+      0.5,
+      width,
+      height,
+      'pigment_mask'
+    );
+    assert.ok(highThresh[(centerY * width + wideX) * 4] > 200, 'raising threshold removes inverted eye');
+
+    // Raising valleyValue lightens the deepest inverted point
+    const shallowValley = synthesizeSkinBuffer(
+      { ...spec, params: { ...spec.params, peakInvertValley: 0.55 } },
+      palette,
+      0.5,
+      width,
+      height,
+      'pigment_mask'
+    );
+    assert.ok(
+      shallowValley[(centerY * width + wideX) * 4] > lightness(wideX) + 30,
+      'higher valleyValue lightens inverted eye center'
+    );
+
+    const keyAtThreshold = (t: number) => {
+      const next = { ...spec, params: { ...spec.params, peakInvertThreshold: t } };
+      return buildSkinCacheKey(next, palette, 0.5, width, height);
+    };
+    assert.notEqual(keyAtThreshold(0.72), keyAtThreshold(0.65), 'peakInvertThreshold must affect cache key');
   } finally {
     unregisterGrayscaleMapField(mapId);
   }
@@ -382,17 +460,17 @@ test('Real-world pattern genes differentiate silhouette params (Enchi flat, Moja
   assert.ok(enchi.crownNotch < classic.crownNotch * 0.25, 'Enchi flattens crownNotch');
   assert.ok(enchi.baseTaper < classic.baseTaper * 0.5, 'Enchi flattens baseTaper');
 
-  // Mojave: strong keyhole base taper & cleaner single-eye crown
+  // Mojave: strong keyhole base taper & Selective Peak Inversion emergent eyes
   assert.ok(mojave.baseTaper > classic.baseTaper, 'Mojave strengthens keyhole baseTaper');
   assert.ok(mojave.crownNotch < classic.crownNotch, 'Mojave rounds keyhole crown');
-  assert.equal(mojave.eyeCount, 1);
+  assert.ok(mojave.peakInvertStrength > 0.5, 'Mojave activates Selective Peak Inversion');
 
   // GHI: erratic misshapen splatters
   assert.ok(ghi.localWidthVariation > classic.localWidthVariation, 'GHI boosts localWidthVariation');
   assert.ok(ghi.regionalCoherence < classic.regionalCoherence, 'GHI lowers regionalCoherence');
 
   // Cypress: large keyhole alien heads with higher regional coherence
-  assert.equal(cypress.eyeCount, 1);
+  assert.ok(cypress.peakInvertStrength > 0.5, 'Cypress retains emergent keyhole peak inversion');
   assert.ok(cypress.regionalCoherence > classic.regionalCoherence, 'Cypress raises regionalCoherence');
 });
 

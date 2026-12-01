@@ -87,7 +87,9 @@ export type LocusId =
   | 'diamond'
   | 'sapphire'
   | 'bismuth'
-  | 'jade';
+  | 'jade'
+  // Additional Real-World Recessive Morphs (appended to preserve compact v2 save indices)
+  | 'patternless';
 
 export type InheritanceMode = 'dominant' | 'codominant' | 'recessive';
 
@@ -250,6 +252,7 @@ export type SkinFieldPrimitiveId =
   | 'wind_wisps'
   | 'speckled_granite'
   | 'denim_twill'
+  | 'patternless_sheen'
   | 'custom_map';
 
 export interface FieldContribution {
@@ -262,6 +265,8 @@ export interface FieldContribution {
   params?: Record<string, number>;
 }
 
+export type DorsalBiasRegion = 'all' | 'head' | 'central' | 'tail';
+
 export interface SkinFieldParams {
   /** Morphological erosion/dilation threshold: higher = broader dark markings, lower = thinner */
   coverage: number;
@@ -273,6 +278,8 @@ export interface SkinFieldParams {
   warpStrength: number;
   /** Longitudinal dorsal continuity (+1 strong spine stripe, 0 neutral, -1 split) */
   dorsalBias: number;
+  /** Longitudinal region where dorsalBias is strongest ('all' | 'head' | 'central' | 'tail') */
+  dorsalBiasRegion?: DorsalBiasRegion;
   /** Bilateral alignment (0 = alternating wild-type, 1 = mirrored flanks) */
   symmetry: number;
   /** Alternates wider and narrower flank cells by shifting shared boundaries (0..1) */
@@ -303,6 +310,24 @@ export interface SkinFieldParams {
   speckleAmount: number;
   /** Multi-pigment third region strength (e.g. Milk Band tricolor rings) 0..1 */
   accentBandStrength: number;
+  /** Selective Peak Inversion: light-elevation threshold above which peaks invert into dark eyes (default 0.72) */
+  peakInvertThreshold: number;
+  /** Selective Peak Inversion: feathering width between original and inverted regions (default 0.07) */
+  peakInvertFeather: number;
+  /** Selective Peak Inversion: strength/depth of peak inversion (0 = off, 1 = 100%) */
+  peakInvertStrength: number;
+  /** Selective Peak Inversion: target light-elevation value at the deepest inverted point (0 = deepest dark) */
+  peakInvertValley: number;
+  /** Selective Peak Inversion: outward color smudge falloff curve exponent (1 = linear, <1 = broader smudge, >1 = tighter falloff) */
+  peakInvertFalloff: number;
+  /** Interior dark-pool color bleeding/feathering (0..1): lightens center of dark pools while keeping crisp touching edges (Yellow Belly) */
+  darkInteriorBleed: number;
+  /** Region focus for dark-pool interior bleeding (-1 = flank/belly-edge, 0 = uniform, +1 = dorsal) */
+  darkBleedFocus: number;
+  /** Interior light-pool color bleeding/feathering (0..1): subtly darkens/checkers interior of light pools while keeping crisp edges (Yellow Belly) */
+  lightInteriorBleed: number;
+  /** Region focus for light-pool interior bleeding (-1 = flank/belly-edge, 0 = uniform, +1 = dorsal) */
+  lightBleedFocus: number;
   /** Logically separate scale relief shading strength 0..1 */
   scaleRelief: number;
 }

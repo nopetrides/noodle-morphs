@@ -97,7 +97,7 @@ const FIELD_OPS: FieldOperation[] = [
 ];
 
 interface CalibrationSliderDef {
-  key: keyof SkinFieldParams;
+  key: Exclude<keyof SkinFieldParams, 'dorsalBiasRegion'>;
   label: string;
   min: number;
   max: number;
@@ -119,6 +119,15 @@ const CALIBRATION_SLIDERS: CalibrationSliderDef[] = [
   { key: 'eyeCount', label: 'Eye Count', min: 0, max: 2, step: 1 },
   { key: 'blush', label: 'Blush', min: 0, max: 1, step: 0.02 },
   { key: 'flankFlame', label: 'Flank Flame', min: 0, max: 1, step: 0.02 },
+  { key: 'peakInvertThreshold', label: 'Inversion Threshold', min: 0.2, max: 1.0, step: 0.01 },
+  { key: 'peakInvertFeather', label: 'Inversion Feather', min: 0.005, max: 0.35, step: 0.005 },
+  { key: 'peakInvertStrength', label: 'Inversion Strength', min: 0, max: 1, step: 0.02 },
+  { key: 'peakInvertValley', label: 'Valley Value', min: 0, max: 0.8, step: 0.02 },
+  { key: 'peakInvertFalloff', label: 'Falloff Strength', min: 0.2, max: 4.0, step: 0.05 },
+  { key: 'darkInteriorBleed', label: 'Dark Bleed', min: 0, max: 1, step: 0.04 },
+  { key: 'darkBleedFocus', label: 'Dark Bleed Focus', min: -1, max: 1, step: 0.05 },
+  { key: 'lightInteriorBleed', label: 'Light Bleed', min: 0, max: 1, step: 0.04 },
+  { key: 'lightBleedFocus', label: 'Light Bleed Focus', min: -1, max: 1, step: 0.05 },
   { key: 'calicoRise', label: 'Calico White', min: 0, max: 1, step: 0.02 },
   { key: 'scaleRelief', label: 'Scale Relief', min: 0, max: 1, step: 0.02 },
 ];
@@ -849,7 +858,7 @@ export function MorphSimulatorPanel({
                               {slider.label}
                             </span>
                             <span className="font-mono-code text-[#DFC086] tabular-nums">
-                              {slider.step >= 1 ? Math.round(val) : val.toFixed(2)}
+                              {slider.step >= 1 ? Math.round(val) : val.toFixed(slider.key === 'peakInvertFeather' ? 3 : 2)}
                             </span>
                           </div>
                           <input
