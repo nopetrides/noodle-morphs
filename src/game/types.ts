@@ -87,7 +87,9 @@ export type LocusId =
   | 'diamond'
   | 'sapphire'
   | 'bismuth'
-  | 'jade';
+  | 'jade'
+  // Additional Real-World Recessive Morphs (appended to preserve compact v2 save indices)
+  | 'patternless';
 
 export type InheritanceMode = 'dominant' | 'codominant' | 'recessive';
 
@@ -250,6 +252,7 @@ export type SkinFieldPrimitiveId =
   | 'wind_wisps'
   | 'speckled_granite'
   | 'denim_twill'
+  | 'patternless_sheen'
   | 'custom_map';
 
 export interface FieldContribution {
@@ -307,12 +310,16 @@ export interface SkinFieldParams {
   speckleAmount: number;
   /** Multi-pigment third region strength (e.g. Milk Band tricolor rings) 0..1 */
   accentBandStrength: number;
-  /** Universal valley-peak transfer fold (0..1): raises a dark center spot inside deep light valleys (Mojave) */
-  valleyPeakStrength: number;
-  /** Spatial extent of the dark spot inside a light pocket. Zero disables the spot. */
-  valleyPeakWidth: number;
-  /** Blend from a crisp inset spot (0) to a feathered inset spot (1). */
-  valleyRadialFalloff: number;
+  /** Selective Peak Inversion: light-elevation threshold above which peaks invert into dark eyes (default 0.72) */
+  peakInvertThreshold: number;
+  /** Selective Peak Inversion: feathering width between original and inverted regions (default 0.07) */
+  peakInvertFeather: number;
+  /** Selective Peak Inversion: strength/depth of peak inversion (0 = off, 1 = 100%) */
+  peakInvertStrength: number;
+  /** Selective Peak Inversion: target light-elevation value at the deepest inverted point (0 = deepest dark) */
+  peakInvertValley: number;
+  /** Selective Peak Inversion: outward color smudge falloff curve exponent (1 = linear, <1 = broader smudge, >1 = tighter falloff) */
+  peakInvertFalloff: number;
   /** Interior dark-pool color bleeding/feathering (0..1): lightens center of dark pools while keeping crisp touching edges (Yellow Belly) */
   darkInteriorBleed: number;
   /** Region focus for dark-pool interior bleeding (-1 = flank/belly-edge, 0 = uniform, +1 = dorsal) */

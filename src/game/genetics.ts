@@ -122,6 +122,8 @@ export const LOCI_ORDER: LocusId[] = [
   'blade',
   // Element & Mineral Synthesis Tree (appended to preserve compact v2 save indices)
   ...ELEMENTAL_LOCI_ORDER,
+  // Additional Real-World Recessive Morphs (appended to preserve compact v2 save indices)
+  'patternless',
 ];
 
 export const LOCUS_DEFINITIONS: Record<LocusId, LocusDefinition> = {
@@ -546,6 +548,17 @@ export const LOCUS_DEFINITIONS: Record<LocusId, LocusDefinition> = {
     tags: ['Pattern'],
   },
   ...ELEMENTAL_LOCUS_DEFINITIONS,
+  patternless: {
+    id: 'patternless',
+    name: 'Patternless',
+    mode: 'recessive',
+    shortCode: 'ptl',
+    description:
+      'Recessive pattern-erasing morph that completely obscures alien heads and spotting into a smooth, earthy single-tone coat with a soft lighter dorsal sheen.',
+    visualEffect: 'Completely obscured pattern · Smooth single-tone coat & lighter dorsal sheen',
+    rarityWeight: 3.6,
+    tags: ['Pattern'],
+  },
 };
 
 // Immutable snapshot of original code defaults so Dev Gene Editor can diff & reset cleanly
@@ -673,9 +686,11 @@ function applyBuiltinParamOverrides(
   if (typeof po.piebaldAmount === 'number') params.piebaldAmount = po.piebaldAmount;
   if (typeof po.scaleRelief === 'number') params.scaleRelief = po.scaleRelief;
   if (typeof po.accentBandStrength === 'number') params.accentBandStrength = po.accentBandStrength;
-  if (typeof po.valleyPeakStrength === 'number') params.valleyPeakStrength = po.valleyPeakStrength;
-  if (typeof po.valleyPeakWidth === 'number') params.valleyPeakWidth = po.valleyPeakWidth;
-  if (typeof po.valleyRadialFalloff === 'number') params.valleyRadialFalloff = po.valleyRadialFalloff;
+  if (typeof po.peakInvertThreshold === 'number') params.peakInvertThreshold = po.peakInvertThreshold;
+  if (typeof po.peakInvertFeather === 'number') params.peakInvertFeather = po.peakInvertFeather;
+  if (typeof po.peakInvertStrength === 'number') params.peakInvertStrength = po.peakInvertStrength;
+  if (typeof po.peakInvertValley === 'number') params.peakInvertValley = po.peakInvertValley;
+  if (typeof po.peakInvertFalloff === 'number') params.peakInvertFalloff = po.peakInvertFalloff;
   if (typeof po.darkInteriorBleed === 'number') params.darkInteriorBleed = po.darkInteriorBleed;
   if (typeof po.darkBleedFocus === 'number') params.darkBleedFocus = po.darkBleedFocus;
   if (typeof po.lightInteriorBleed === 'number') params.lightInteriorBleed = po.lightInteriorBleed;
@@ -920,6 +935,7 @@ export function derivePatternRule(
   const monarch = countAlleles(genotype.monarch) === 2;
   const cinnamon = countAlleles(genotype.cinnamon);
   const blade = countAlleles(genotype.blade);
+  const patternless = countAlleles(genotype.patternless) === 2;
 
   const spider = countAlleles(genotype.spider) >= 1;
   const pinstripe = countAlleles(genotype.pinstripe) >= 1;
@@ -1034,6 +1050,10 @@ export function derivePatternRule(
     motif = 'dorsal_stripe';
     weight = pastel > 0 ? 'blushed' : 'broad';
     modifier = r2 < 0.5 ? 'banded' : 'flamed';
+  } else if (patternless) {
+    motif = 'dorsal_stripe';
+    weight = 'blushed';
+    modifier = 'faded';
   } else if (monsoon) {
     motif = 'mosaic';
     weight = 'thin';
@@ -1292,6 +1312,7 @@ function derivePalette(
   const monarch = effPal('monarch') === 2;
   const cinnamon = effPal('cinnamon');
   const blade = effPal('blade');
+  const patternless = effPal('patternless') === 2;
   const isStrongMelanistic = eightBall || cinnamon === 2;
   const pigmentVoices: Array<{ hex: string; weight: number }> = [];
   const addPigmentVoice = (hex: string, weight: number) => {
@@ -1422,6 +1443,15 @@ function derivePalette(
     base = mixHex(base, '#D5A756', 0.42);
     patternPrimary = mixHex(patternPrimary, '#191411', 0.55);
     patternSecondary = mixHex(patternSecondary, '#F2D99B', 0.5);
+  }
+
+  if (patternless && !isStrongMelanistic) {
+    // Patternless: smooth earthy bronze-olive dirty tone with a soft lighter dorsal sheen
+    // (mixes gently so Pastel, Albino, Sunset, Water, etc. shine through as smooth patternless gradients!)
+    base = mixHex(base, '#9B7B49', 0.52);
+    patternPrimary = mixHex(patternPrimary, '#4A3823', 0.62);
+    patternSecondary = mixHex(patternSecondary, '#C9A86B', 0.58);
+    headBlush = mixHex(headBlush, '#6E5535', 0.55);
   }
 
   if (monsoon && !isStrongMelanistic) {
@@ -2116,6 +2146,7 @@ export function deriveSkinPhenotypeSpec(
   const monarch = effField('monarch') === 2;
   const cinnamon = effField('cinnamon');
   const blade = effField('blade');
+  const patternless = effField('patternless') === 2;
 
   // Individual polygenic expression variance (zero extra save bytes; spans low-to-high expression per snake)
   const vFreq = (seededFloat(polygenicSeed, 11) - 0.5) * 0.26;
@@ -2136,6 +2167,11 @@ export function deriveSkinPhenotypeSpec(
   params.localWidthVariation = clamp(params.localWidthVariation + vWidthVar, 0.25, 0.85);
   params.symmetry = clamp(params.symmetry + vSymmetry, 0.02, 0.55);
   params.dorsalBias = -0.18; // Subtle Classic dorsal beading + tail stripe
+  // Classic fallback Voronoi uses Selective Peak Inversion for emergent alien-head eyes
+  params.peakInvertStrength = 1.0;
+  params.peakInvertThreshold = 0.86;
+  params.peakInvertFeather = 0.09;
+  params.peakInvertFalloff = 2.25;
 
   // --- Biological Color & Tone Modifiers (preserve underlying topology while adjusting softness/blush/flames) ---
   if (pastel >= 1) {
@@ -2236,21 +2272,21 @@ export function deriveSkinPhenotypeSpec(
   // Mid-band keyholes: Mojave & Lesser
   if (mojave === 1 && !bel) {
     // Universal Mojave transfer curve: widens dark contrast, narrows light contrast area,
-    // adds flank flaming, and folds a crisp Valley-Peak dark spot inside deep light valleys
-    // (Dark -> narrow Light -> Dark Spot -> narrow Light -> Dark) across ANY underlying heightmap!
+    // adds flank flaming, favors singular peaks (low crownNotch), and applies crisp
+    // Selective Peak Inversion across ANY underlying heightmap!
     params.coverage += 0.06;
     params.edgeSoftness = Math.max(0.028, params.edgeSoftness - 0.018);
-    params.valleyPeakStrength = Math.max(params.valleyPeakStrength, 0.88);
-    params.valleyPeakWidth = 0.23;
-    params.valleyRadialFalloff = Math.max(params.valleyRadialFalloff, 0.35);
+    params.peakInvertThreshold = 0.87;
+    params.peakInvertFeather = 0.06;
+    params.peakInvertStrength = Math.max(params.peakInvertStrength, 1.0);
+    params.peakInvertValley = 0.0;
+    params.peakInvertFalloff = 2.25;
     params.flankFlame += 0.36;
-    params.eyeCount = Math.min(params.eyeCount, 1);
-    params.eyeStrength = 0.88;
     params.symmetry += 0.34;
     params.blush += 0.18;
     params.widthContrast = 0.18;
     params.baseTaper = 0.84;
-    params.crownNotch = 0.22;
+    params.crownNotch = 0.14;
     params.localWidthVariation = 0.34;
     params.regionalCoherence = 0.62;
   }
@@ -2277,11 +2313,11 @@ export function deriveSkinPhenotypeSpec(
 
   // Erosion progression: Classic (0.54) -> Enchi (0.38) -> Spider (0.25) -> Pinstripe (0.19)
   if (enchi >= 1) {
-    // Greatly reduced pattern with flat, featureless copper/bronze alien heads
+    // Greatly reduced pattern with flat, featureless copper/bronze alien heads (suppresses upper peaks)
     params.coverage -= enchi === 2 ? 0.21 : 0.16;
     params.frequency *= enchi === 2 ? 0.82 : 0.88;
-    params.eyeCount = 0;
-    params.eyeStrength = 0;
+    params.peakInvertThreshold += enchi === 2 ? 0.18 : 0.11;
+    params.peakInvertStrength *= enchi === 2 ? 0.15 : 0.45;
     params.symmetry += 0.22;
     params.flankFlame += 0.45;
     params.blush += 0.26;
@@ -2301,10 +2337,10 @@ export function deriveSkinPhenotypeSpec(
   }
 
   if (spider >= 1) {
-    // Heavily reduced black web/puzzle lines around enlarged golden alien heads
+    // Heavily reduced black web/puzzle lines around enlarged golden alien heads (suppresses upper peaks)
     params.coverage -= 0.27;
-    params.eyeCount = 0;
-    params.eyeStrength = 0;
+    params.peakInvertThreshold += 0.18;
+    params.peakInvertStrength *= 0.2;
     params.warpStrength += 0.36;
     params.aspectRatio *= 1.15;
     params.flankFlame += 0.3;
@@ -2322,10 +2358,10 @@ export function deriveSkinPhenotypeSpec(
   }
 
   if (pinstripe >= 1) {
-    // Contrasting dorsal stripe, dark pinstripes, and water-droplet lateral lines
+    // Contrasting dorsal stripe, dark pinstripes, and water-droplet lateral lines (suppresses upper peaks)
     params.coverage -= 0.34;
-    params.eyeCount = 0;
-    params.eyeStrength = 0;
+    params.peakInvertThreshold += 0.18;
+    params.peakInvertStrength *= 0.15;
     params.dorsalBias = Math.max(params.dorsalBias, 0.38);
     params.aspectRatio *= 1.48;
     params.warpStrength += 0.36;
@@ -2531,6 +2567,23 @@ export function deriveSkinPhenotypeSpec(
     });
   }
 
+  if (patternless) {
+    // Patternless: completely obscures alien heads & spotting into a smooth, slightly dirty single-tone
+    // coat with a soft lighter dorsal sheen (`patternless_sheen` blend + wide soft transition)
+    params.coverage = 0.52;
+    params.edgeSoftness = 0.24;
+    params.blush = Math.max(params.blush, 0.58);
+    params.warpStrength = Math.min(params.warpStrength, 0.14);
+    params.peakInvertStrength = 0;
+    params.speckleAmount *= 0.15;
+    contributions.push({
+      field: 'patternless_sheen',
+      operation: 'blend',
+      strength: 0.96,
+      frequency: 1.0,
+    });
+  }
+
   if (monsoon) {
     // Extreme shattered mosaic labyrinth spots + horizontal coordinate distortion + broken dorsal thread
     params.coverage = 0.34;
@@ -2725,10 +2778,9 @@ export function deriveSkinPhenotypeSpec(
       contributions.push(contrib);
     }
   }
-  // Clear Classic's default twin alien-head eyes on bespoke mineral textures unless an explicit alien-head gene is paired
+  // Clear Classic's default peak inversion on bespoke mineral textures unless an explicit peak-inverting gene (Mojave) is paired
   if (activeElementalCount > 0 && !hasExplicitAlienEyes) {
-    params.eyeCount = 0;
-    params.eyeStrength = 0;
+    params.peakInvertStrength = 0;
     params.dorsalBias = Math.max(params.dorsalBias, 0);
   }
 
@@ -2740,8 +2792,10 @@ export function deriveSkinPhenotypeSpec(
     params.coverage = clamp(params.coverage + 0.06, 0.52, 0.72);
     params.dorsalBias = Math.max(params.dorsalBias, 0);
     params.edgeSoftness = Math.min(params.edgeSoftness, 0.032);
-    params.eyeCount = 0;
-    params.eyeStrength = 0;
+    // Solo Milk Band keeps clean cream interspaces; pairing with Mojave activates Selective Peak Inversion!
+    if (mojave === 0) {
+      params.peakInvertStrength = 0;
+    }
     contributions.push({
       field: 'transverse_waves',
       operation: 'blend',
@@ -2852,6 +2906,11 @@ export function deriveSkinPhenotypeSpec(
       const built = buildModFieldContributions(modLoc.packId, fieldSpec);
       for (const contrib of built.contributions) {
         contributions.push(contrib);
+        // If a custom mod replaces the base heightmap via 'blend', clear Classic's default peak inversion
+        // unless Mojave or the mod itself explicitly activates it.
+        if (contrib.operation === 'blend' && mojave === 0 && fieldSpec.paramOverrides?.peakInvertStrength === undefined) {
+          params.peakInvertStrength = 0;
+        }
       }
       if (built.customMapId) customMapId = built.customMapId;
       if (spec.headTextureKey) headMapId = makeModTextureId(modLoc.packId, spec.headTextureKey);
@@ -2876,14 +2935,20 @@ export function deriveSkinPhenotypeSpec(
         if (typeof po.accentBandStrength === 'number') {
           params.accentBandStrength = Math.max(params.accentBandStrength, po.accentBandStrength);
         }
-        if (typeof po.valleyPeakStrength === 'number') {
-          params.valleyPeakStrength = Math.max(params.valleyPeakStrength, po.valleyPeakStrength);
+        if (typeof po.peakInvertThreshold === 'number') {
+          params.peakInvertThreshold = po.peakInvertThreshold;
         }
-        if (typeof po.valleyPeakWidth === 'number') {
-          params.valleyPeakWidth = po.valleyPeakWidth;
+        if (typeof po.peakInvertFeather === 'number') {
+          params.peakInvertFeather = po.peakInvertFeather;
         }
-        if (typeof po.valleyRadialFalloff === 'number') {
-          params.valleyRadialFalloff = Math.max(params.valleyRadialFalloff, po.valleyRadialFalloff);
+        if (typeof po.peakInvertStrength === 'number') {
+          params.peakInvertStrength = Math.max(params.peakInvertStrength, po.peakInvertStrength);
+        }
+        if (typeof po.peakInvertValley === 'number') {
+          params.peakInvertValley = po.peakInvertValley;
+        }
+        if (typeof po.peakInvertFalloff === 'number') {
+          params.peakInvertFalloff = po.peakInvertFalloff;
         }
         if (typeof po.darkInteriorBleed === 'number') {
           params.darkInteriorBleed = Math.max(params.darkInteriorBleed, po.darkInteriorBleed);
@@ -2952,9 +3017,11 @@ export function deriveSkinPhenotypeSpec(
   params.piebaldAmount = clamp(safeNum(params.piebaldAmount, 0), 0, 1);
   params.speckleAmount = Math.max(0, safeNum(params.speckleAmount, 0));
   params.accentBandStrength = Math.max(0, safeNum(params.accentBandStrength, 0));
-  params.valleyPeakStrength = Math.max(0, safeNum(params.valleyPeakStrength, 0));
-  params.valleyPeakWidth = Math.max(0, safeNum(params.valleyPeakWidth, DEFAULT_VALLEY_RADIUS));
-  params.valleyRadialFalloff = Math.max(0, safeNum(params.valleyRadialFalloff, 0));
+  params.peakInvertThreshold = safeNum(params.peakInvertThreshold, 0.72);
+  params.peakInvertFeather = Math.max(0.002, safeNum(params.peakInvertFeather, 0.07));
+  params.peakInvertStrength = Math.max(0, safeNum(params.peakInvertStrength, 0));
+  params.peakInvertValley = safeNum(params.peakInvertValley, 0);
+  params.peakInvertFalloff = Math.max(0.1, safeNum(params.peakInvertFalloff, 1.0));
   params.darkInteriorBleed = Math.max(0, safeNum(params.darkInteriorBleed, 0));
   params.darkBleedFocus = safeNum(params.darkBleedFocus, 0);
   params.lightInteriorBleed = Math.max(0, safeNum(params.lightInteriorBleed, 0));
@@ -3108,6 +3175,7 @@ export function evaluatePhenotype(
   const monarch = countAlleles(genotype.monarch);
   const cinnamon = countAlleles(genotype.cinnamon);
   const blade = countAlleles(genotype.blade);
+  const patternless = countAlleles(genotype.patternless) === 2;
 
   const pushSingleLocusName = (loc: LocusId, c: 0 | 1 | 2) => {
     if (c === 0) return;

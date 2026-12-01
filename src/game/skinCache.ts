@@ -53,8 +53,11 @@ export function buildSkinCacheKey(
     p.piebaldAmount,
     p.speckleAmount,
     p.accentBandStrength,
-    p.valleyPeakStrength,
-    p.valleyRadialFalloff ?? 0,
+    p.peakInvertThreshold,
+    p.peakInvertFeather,
+    p.peakInvertStrength,
+    p.peakInvertValley,
+    p.peakInvertFalloff,
     p.darkInteriorBleed,
     p.darkBleedFocus,
     p.lightInteriorBleed,
@@ -62,7 +65,7 @@ export function buildSkinCacheKey(
     p.scaleRelief,
   ]
     .map((n) => n.toFixed(3))
-    .join(',') + `|${p.dorsalBiasRegion ?? 'all'}|${p.valleyPeakWidth ?? DEFAULT_VALLEY_RADIUS}`;
+    .join(',') + `|${p.dorsalBiasRegion ?? 'all'}`;
 
   const contribStr = spec.contributions
     .map(

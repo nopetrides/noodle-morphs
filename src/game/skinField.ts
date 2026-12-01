@@ -296,8 +296,46 @@ function sampleBilateralVoronoiSkeleton(
     ridgeSpan = 0.56 * (1 + baseTaper * taperProfile * 1.05);
   }
 
-  // Core network scalar field in [0, 1]: 1 on dark ridges, 0 in deep alien-head centers
-  let networkValue = clamp(1 - edgeDist / ridgeSpan + dorsalAnchor - bellyOpen, 0, 1);
+  // Core continuous heightmap in (0, 1]: 1.0 on dark ridges, smoothly descending via exponential decay
+  // all the way to the deepest center of each light pocket (zero flat 0.0 clamping plateaus!)
+  // Calibrated so exp(-1.44 * 0.54) = 0.46 matches the exact classic contour boundary.
+  const normEdge = edgeDist / Math.max(0.05, ridgeSpan);
+  let networkValue = clamp(Math.exp(-1.44 * normEdge) + dorsalAnchor - bellyOpen, 0, 1);
+
+  // Continuous multi-peak & saddle topology inside light pockets:
+  // Wider cells with higher crownNotch naturally bifurcate into twin peaks separated by a central saddle,
+  // while narrower or rounded cells (e.g. Mojave) favor a single broad peak. Individual markings along
+  // the same snake vary continuously (0 eyes, 1 eye, connected dumbbell eye, or 2 separated eyes)
+  // purely from the underlying scalar field + Selective Peak Inversion!
+  const pocketInterior = smoothstep(0.48, 0.95, normEdge) * (1 - smoothstep(0.68, 0.88, Math.abs(v)));
+  if (pocketInterior > 0.001 && crownNotch > 0.001 && u > 0.10 && u < 0.88) {
+    const normU = nearestDu / Math.max(0.68, nearestCellWidth);
+    const normV = (nearestDv + nearestSide * 0.04 * vScale) / Math.max(0.2, vScale);
+    const cellRoll = hash2D(nearestId, 53, seed);
+    const asymRoll = (hash2DB(nearestId, 59, seed) - 0.5) * 0.14;
+    // Wider cells + higher crownNotch favor twin peaks; lower crownNotch (Mojave) favors singular peaks
+    const widthDrive = smoothstep(0.84, 1.24, nearestCellWidth);
+    const bifurcateAmt = clamp(crownNotch * (0.45 + 0.75 * widthDrive) * (0.45 + 0.85 * cellRoll), 0, 1.0);
+
+    // Gentle central saddle (raises networkValue slightly = dips lightField between twin peaks)
+    const saddleEnv =
+      Math.exp(-Math.pow((normU + asymRoll * 0.5) / 0.14, 2)) *
+      Math.exp(-Math.pow(normV / 0.44, 2));
+    // Twin shoulder peaks flanking the saddle (lowers networkValue slightly = lifts lightField peaks)
+    const peakSep = 0.24 + (hash2D(nearestId, 61, seed) - 0.5) * 0.05;
+    const lobeL = Math.exp(-Math.pow((normU + peakSep + asymRoll) / 0.16, 2));
+    const lobeR = Math.exp(-Math.pow((normU - peakSep + asymRoll) / 0.16, 2));
+    const twinEnv = Math.max(lobeL, lobeR) * Math.exp(-Math.pow(normV / 0.42, 2));
+    // Singular center peak boost for cells with low bifurcation (Mojave keyholes!)
+    const singleEnv =
+      Math.exp(-Math.pow((normU + asymRoll * 0.4) / 0.22, 2)) *
+      Math.exp(-Math.pow(normV / 0.44, 2));
+
+    const peakSculpt =
+      bifurcateAmt * (saddleEnv * 0.14 - twinEnv * 0.09) -
+      (1 - bifurcateAmt) * singleEnv * 0.07;
+    networkValue = clamp(networkValue + pocketInterior * peakSculpt, 0.01, 1);
+  }
 
   // Crown Notch: indent dorsal-facing edge of broader crowns & round shoulders on either side
   if (crownNotch > 0.0001) {
@@ -816,6 +854,18 @@ export const SKIN_FIELD_PRIMITIVES: Record<SkinFieldPrimitiveId, SkinField> = {
     },
   },
 
+  patternless_sheen: {
+    sample(u, v, seed) {
+      const absV = Math.abs(v);
+      // Smooth earthy single-tone coat with a soft lighter dorsal sheen and pale lower belly edge
+      const dorsalLight = Math.exp(-Math.pow(absV / 0.34, 2)) * 0.34;
+      const bellySoft = smoothstep(0.76, 1.0, absV) * 0.22;
+      const dirtyGrain = (fbm2D(u * 28, v * 9, seed + 41.7, 2) - 0.5) * 0.14;
+      const macroCloud = (fbm2D(u * 6.5, v * 2.2, seed + 19.3, 2) - 0.5) * 0.08;
+      return clamp(0.64 - dorsalLight - bellySoft + dirtyGrain + macroCloud, 0.08, 0.92);
+    },
+  },
+
   custom_map: {
     sample(u, v, _seed, p) {
       const id = p && typeof p.mapHash === 'number' ? String(p.mapHash) : undefined;
@@ -888,8 +938,8 @@ export function createDefaultSkinFieldParams(): SkinFieldParams {
     crownNotch: 0.58,
     localWidthVariation: 0.56,
     regionalCoherence: 0.42,
-    eyeCount: 2,
-    eyeStrength: 0.85,
+    eyeCount: 0,
+    eyeStrength: 0,
     edgeSoftness: 0.065,
     blush: 0.2,
     flankFlame: 0.16,
@@ -897,9 +947,11 @@ export function createDefaultSkinFieldParams(): SkinFieldParams {
     piebaldAmount: 0,
     speckleAmount: 0,
     accentBandStrength: 0,
-    valleyPeakStrength: 0,
-    valleyPeakWidth: DEFAULT_VALLEY_RADIUS,
-    valleyRadialFalloff: 0,
+    peakInvertThreshold: 0.86,
+    peakInvertFeather: 0.09,
+    peakInvertStrength: 0,
+    peakInvertValley: 0,
+    peakInvertFalloff: 2.25,
     darkInteriorBleed: 0,
     darkBleedFocus: 0,
     lightInteriorBleed: 0,
@@ -1118,28 +1170,6 @@ function primaryPigmentThreshold(params: SkinFieldParams): number {
   return clamp(1 - params.coverage, 0.04, 0.96);
 }
 
-// Distances use high-resolution texture texels, independent of render quality.
-const VALLEY_FEATHER_DISTANCE = 4;
-
-function valleyRadiusScale(params: SkinFieldParams): number {
-  if (params.valleyPeakStrength <= 0.001) return 0;
-  const radius = params.valleyPeakWidth ?? DEFAULT_VALLEY_RADIUS;
-  return Math.sqrt(Math.max(0, radius) / DEFAULT_VALLEY_RADIUS);
-}
-
-function valleySpotMask(distance: number, radiusScale: number, radialMix: number): number {
-  // For a small radius, leave a wider light rim before the spot can begin.
-  // Fade sub-texel spots in from zero and use extra slider travel near zero.
-  const spotOpacity = Math.min(1, radiusScale);
-  const inset = (1 - spotOpacity) * VALLEY_FEATHER_DISTANCE;
-  const depth = Math.max(0, distance - 0.5 - inset) * Math.max(1, radiusScale);
-  const crisp = smoothstep(0, 1, depth);
-  const feather = depth / VALLEY_FEATHER_DISTANCE;
-  const featherCubed = feather * feather * feather;
-  const radial = featherCubed / (1 + featherCubed);
-  return spotOpacity * lerp(crisp, radial, radialMix);
-}
-
 /** Evaluates the field and pigment masks at a single unwrapped skin coordinate. */
 export function evaluateSkinPoint(
   u: number,
@@ -1148,32 +1178,7 @@ export function evaluateSkinPoint(
   seed: number
 ): EvaluatedSkinSample {
   const field = evaluatePatternField(u, v, spec, seed);
-  const { params } = spec;
-  const boundary = primaryPigmentThreshold(params);
-  const radiusScale = valleyRadiusScale(params);
-  let distance = 0;
-  if (radiusScale > 0 && field.rawField < boundary) {
-    // Standalone point queries probe outward in the same units as the raster distance pass.
-    const stepU = 1 / (getDerivedSnakeAnatomyMetrics().highResSkinWidth - 1);
-    const stepV = 2 / 63;
-    distance = Math.min(5 * VALLEY_FEATHER_DISTANCE, u / stepU + 1, (1 - u) / stepU + 1,
-      (v + 1) / stepV + 1, (1 - v) / stepV + 1);
-    for (let direction = 0; direction < 8; direction++) {
-      const angle = direction * Math.PI / 4;
-      const du = Math.cos(angle) * stepU;
-      const dv = Math.sin(angle) * stepV;
-      for (let d = 1; d < distance; d++) {
-        const probeU = u + du * d;
-        const probeV = v + dv * d;
-        if (probeU < 0 || probeU > 1 || Math.abs(probeV) > 1 ||
-            evaluatePatternField(probeU, probeV, spec, seed).rawField >= boundary) {
-          distance = d;
-          break;
-        }
-      }
-    }
-  }
-  return resolveSkinPoint(u, v, spec, seed, field, distance, radiusScale);
+  return resolveSkinPoint(u, v, spec, seed, field);
 }
 
 function resolveSkinPoint(
@@ -1181,20 +1186,37 @@ function resolveSkinPoint(
   v: number,
   spec: SkinPhenotypeSpec,
   seed: number,
-  field: PatternFieldSample,
-  valleyDistance: number,
-  radiusScale: number
+  field: PatternFieldSample
 ): EvaluatedSkinSample {
   const { params, contributions } = spec;
-  const { rawField, fieldInterior, hadBlend, absV, wu, wv, effFreq } = field;
+  const { fieldInterior, hadBlend, absV, wu, wv, effFreq } = field;
+  let { rawField } = field;
   const anatomy = getDerivedSnakeAnatomyMetrics();
   const hasCobblestone = contributions.some((c) => c.field === 'cellular_pavers' && c.operation !== 'warp');
   let accentMask = 0;
 
+  // Selective Peak Inversion (non-monotonic transfer function on the light-region heightmap):
+  // Everything >= peakInvertThreshold is fully inverted; below the threshold, feathering smudges
+  // directly from pattern color to base color (without being re-quantized by edgeSoftness)!
+  let peakInvertPigment = 0;
+  if (params.peakInvertStrength > 0.001) {
+    const lightField = 1 - rawField;
+    const feather = Math.max(0.002, params.peakInvertFeather);
+    const tOut = clamp((lightField - (params.peakInvertThreshold - feather)) / feather, 0, 1);
+    const falloffExp = Math.max(0.1, params.peakInvertFalloff);
+    const smudge = tOut >= 1 ? 1 : Math.pow(tOut, falloffExp);
+    const invertedLight = lerp(lightField, params.peakInvertValley, smudge * params.peakInvertStrength);
+    rawField = clamp(1 - invertedLight, 0, 1);
+    peakInvertPigment = clamp((1 - params.peakInvertValley) * params.peakInvertStrength, 0, 1) * smudge;
+  }
+
   // Stage 5: Transfer Curves & Tone-Split Resolution on rawField (universal across ALL fields!)
   const threshold = primaryPigmentThreshold(params);
   const softness = Math.max(0.015, params.edgeSoftness);
-  let primaryMask = smoothstep(threshold - softness, threshold + softness, rawField);
+  let primaryMask = smoothstep(threshold - softness, threshold + softness, field.rawField);
+  if (peakInvertPigment > 0.001) {
+    primaryMask = clamp(Math.max(primaryMask, peakInvertPigment), 0, 1);
+  }
 
   const hasDenimTwill = contributions.some((c) => c.field === 'denim_twill');
 
@@ -1207,12 +1229,6 @@ function resolveSkinPoint(
     const borderRing = primaryMask * (1 - accentCore * 0.92);
     accentMask = Math.max(accentMask, accentCore * params.accentBandStrength);
     primaryMask = clamp(borderRing, 0, 1);
-  }
-
-  if (radiusScale > 0) {
-    const radialMix = clamp(params.valleyRadialFalloff ?? 0, 0, 1);
-    const valleySpot = valleySpotMask(valleyDistance, radiusScale, radialMix) * params.valleyPeakStrength;
-    primaryMask = clamp(Math.max(primaryMask, valleySpot), 0, 1);
   }
 
   // Universal Interior Color Bleeding / Feathering (Yellow Belly):
@@ -1233,11 +1249,11 @@ function resolveSkinPoint(
     if (params.darkInteriorBleed > 0.01) {
       const darkRegW = evalRegionW(params.darkBleedFocus);
       const darkDepth = smoothstep(
-        threshold + softness + 0.06,
-        clamp(threshold + 0.34, 0.34, 0.98),
-        rawField
+        threshold + softness * 0.5,
+        clamp(threshold + 0.32, 0.34, 0.98),
+        field.rawField
       );
-      const lighten = darkDepth * params.darkInteriorBleed * darkRegW * featherMod * 0.76;
+      const lighten = darkDepth * params.darkInteriorBleed * darkRegW * featherMod * 0.78;
       primaryMask = clamp(primaryMask * (1 - lighten), 0, 1);
       bleedGlowMask = Math.max(
         bleedGlowMask,
@@ -1249,11 +1265,11 @@ function resolveSkinPoint(
       const lightDepth =
         1 -
         smoothstep(
-          Math.max(0.02, threshold - 0.34),
-          Math.max(0.06, threshold - softness - 0.06),
-          rawField
+          Math.max(0.02, threshold * 0.3),
+          Math.max(0.06, threshold - softness * 0.4),
+          field.rawField
         );
-      const darken = lightDepth * params.lightInteriorBleed * lightRegW * featherMod * 0.5;
+      const darken = lightDepth * params.lightInteriorBleed * lightRegW * featherMod * 0.65;
       primaryMask = clamp(Math.max(primaryMask, darken), 0, 1);
     }
   }
@@ -1501,21 +1517,6 @@ export function synthesizeSkinBuffer(
   const baseOpacity = clamp(palette.bodyOpacity ?? 1, 0.18, 1);
   const isTranslucent = baseOpacity < 0.99;
 
-  const { params } = spec;
-  const radiusScale = debugStage === 'final' || debugStage === 'pigment_mask' ? valleyRadiusScale(params) : 0;
-  const fields: PatternFieldSample[] = [];
-  if (radiusScale > 0) {
-    for (let y = 0; y < height; y++) {
-      const v = (y / Math.max(1, height - 1)) * 2 - 1;
-      for (let x = 0; x < width; x++) {
-        fields.push(evaluatePatternField(x / Math.max(1, width - 1), v, spec, seed));
-      }
-    }
-  }
-  const valleyDistances = radiusScale > 0
-    ? measureValleyDistances(fields, width, height, primaryPigmentThreshold(params))
-    : null;
-
   for (let y = 0; y < height; y++) {
     // v in [-1, 1] from left flank (y=0) to right flank (y=height-1)
     const v = (y / Math.max(1, height - 1)) * 2 - 1;
@@ -1525,8 +1526,7 @@ export function synthesizeSkinBuffer(
     for (let x = 0; x < width; x++) {
       const u = x / Math.max(1, width - 1);
       const pixel = y * width + x;
-      const field = fields[pixel] ?? evaluatePatternField(u, v, spec, seed);
-      const sample = resolveSkinPoint(u, v, spec, seed, field, valleyDistances?.[pixel] ?? 0, radiusScale);
+      const sample = evaluateSkinPoint(u, v, spec, seed);
       const idx = pixel * 4;
 
       if (debugStage === 'raw_field') {

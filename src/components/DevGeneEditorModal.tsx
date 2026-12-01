@@ -222,9 +222,11 @@ function extractFieldBaseline(
       eyeCount: spec.params.eyeCount,
       eyeStrength: Number(spec.params.eyeStrength.toFixed(2)),
       accentBandStrength: Number(spec.params.accentBandStrength.toFixed(2)),
-      valleyPeakStrength: Number(spec.params.valleyPeakStrength.toFixed(2)),
-      valleyPeakWidth: spec.params.valleyPeakWidth,
-      valleyRadialFalloff: Number(spec.params.valleyRadialFalloff.toFixed(2)),
+      peakInvertThreshold: Number(spec.params.peakInvertThreshold.toFixed(2)),
+      peakInvertFeather: Number(spec.params.peakInvertFeather.toFixed(3)),
+      peakInvertStrength: Number(spec.params.peakInvertStrength.toFixed(2)),
+      peakInvertValley: Number(spec.params.peakInvertValley.toFixed(2)),
+      peakInvertFalloff: Number(spec.params.peakInvertFalloff.toFixed(2)),
       darkInteriorBleed: Number(spec.params.darkInteriorBleed.toFixed(2)),
       darkBleedFocus: Number(spec.params.darkBleedFocus.toFixed(2)),
       lightInteriorBleed: Number(spec.params.lightInteriorBleed.toFixed(2)),
@@ -1467,36 +1469,52 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                   </div>
                 </div>
 
-                {/* Category 3: Valley Spots */}
+                {/* Category 3: Selective Peak Inversion */}
                 <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
-                    Valley Spots
+                    Selective Peak Inversion (Emergent Eyes)
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <EditableSlider
-                      label="Valley Spot"
-                      value={effectiveField1x.paramOverrides?.valleyPeakStrength ?? 0}
-                      min={0}
-                      max={1}
-                      step={0.04}
-                      onChange={(next) => updateField('field1x', {}, { valleyPeakStrength: next })}
+                      label="Inversion Threshold"
+                      value={effectiveField1x.paramOverrides?.peakInvertThreshold ?? 0.72}
+                      min={0.2}
+                      max={1.0}
+                      step={0.01}
+                      onChange={(next) => updateField('field1x', {}, { peakInvertThreshold: next })}
                     />
                     <EditableSlider
-                      label="Valley Radius"
-                      value={effectiveField1x.paramOverrides?.valleyPeakWidth ?? 0.24}
-                      min={0}
-                      max={0.75}
-                      step={0.001}
+                      label="Feathering"
+                      value={effectiveField1x.paramOverrides?.peakInvertFeather ?? 0.07}
+                      min={0.005}
+                      max={0.35}
+                      step={0.005}
                       decimals={3}
-                      onChange={(next) => updateField('field1x', {}, { valleyPeakWidth: next })}
+                      onChange={(next) => updateField('field1x', {}, { peakInvertFeather: next })}
                     />
                     <EditableSlider
-                      label="Valley Radial Darkening"
-                      value={effectiveField1x.paramOverrides?.valleyRadialFalloff ?? 0}
+                      label="Inversion Strength"
+                      value={effectiveField1x.paramOverrides?.peakInvertStrength ?? 0}
                       min={0}
                       max={1}
-                      step={0.04}
-                      onChange={(next) => updateField('field1x', {}, { valleyRadialFalloff: next })}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { peakInvertStrength: next })}
+                    />
+                    <EditableSlider
+                      label="Valley Value"
+                      value={effectiveField1x.paramOverrides?.peakInvertValley ?? 0}
+                      min={0}
+                      max={0.8}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { peakInvertValley: next })}
+                    />
+                    <EditableSlider
+                      label="Falloff Strength"
+                      value={effectiveField1x.paramOverrides?.peakInvertFalloff ?? 1.0}
+                      min={0.2}
+                      max={4.0}
+                      step={0.05}
+                      onChange={(next) => updateField('field1x', {}, { peakInvertFalloff: next })}
                     />
                   </div>
                 </div>

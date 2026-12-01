@@ -147,11 +147,13 @@ const STUDIO_MATH_GROUPS: Array<{ title: string; sliders: StudioSliderDef[] }> =
     ],
   },
   {
-    title: 'Valley Spots',
+    title: 'Selective Peak Inversion',
     sliders: [
-      { key: 'valleyPeakStrength', label: 'Valley Spot', min: 0, max: 1, step: 0.04, defaultVal: 0 },
-      { key: 'valleyPeakWidth', label: 'Valley Radius', min: 0, max: 0.75, step: 0.001, defaultVal: 0.24 },
-      { key: 'valleyRadialFalloff', label: 'Valley Radial', min: 0, max: 1, step: 0.04, defaultVal: 0 },
+      { key: 'peakInvertThreshold', label: 'Inversion Threshold', min: 0.2, max: 1.0, step: 0.01, defaultVal: 0.72 },
+      { key: 'peakInvertFeather', label: 'Feathering', min: 0.005, max: 0.35, step: 0.005, defaultVal: 0.07 },
+      { key: 'peakInvertStrength', label: 'Inversion Strength', min: 0, max: 1, step: 0.02, defaultVal: 0 },
+      { key: 'peakInvertValley', label: 'Valley Value', min: 0, max: 0.8, step: 0.02, defaultVal: 0 },
+      { key: 'peakInvertFalloff', label: 'Falloff Strength', min: 0.2, max: 4.0, step: 0.05, defaultVal: 1.0 },
     ],
   },
   {
@@ -970,13 +972,13 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         ...(po.blush !== undefined ? { blush: Math.max(baseSpec.params.blush, po.blush) } : {}),
         ...(po.flankFlame !== undefined ? { flankFlame: Math.max(baseSpec.params.flankFlame, po.flankFlame) } : {}),
         ...(po.speckleAmount !== undefined ? { speckleAmount: Math.max(baseSpec.params.speckleAmount, po.speckleAmount) } : {}),
-        ...(po.valleyPeakStrength !== undefined
-          ? { valleyPeakStrength: Math.max(baseSpec.params.valleyPeakStrength, po.valleyPeakStrength) }
+        ...(po.peakInvertThreshold !== undefined ? { peakInvertThreshold: po.peakInvertThreshold } : {}),
+        ...(po.peakInvertFeather !== undefined ? { peakInvertFeather: po.peakInvertFeather } : {}),
+        ...(po.peakInvertStrength !== undefined
+          ? { peakInvertStrength: Math.max(baseSpec.params.peakInvertStrength, po.peakInvertStrength) }
           : {}),
-        ...(po.valleyPeakWidth !== undefined ? { valleyPeakWidth: po.valleyPeakWidth } : {}),
-        ...(po.valleyRadialFalloff !== undefined
-          ? { valleyRadialFalloff: Math.max(baseSpec.params.valleyRadialFalloff, po.valleyRadialFalloff) }
-          : {}),
+        ...(po.peakInvertValley !== undefined ? { peakInvertValley: po.peakInvertValley } : {}),
+        ...(po.peakInvertFalloff !== undefined ? { peakInvertFalloff: po.peakInvertFalloff } : {}),
         ...(po.accentBandStrength !== undefined
           ? { accentBandStrength: Math.max(baseSpec.params.accentBandStrength, po.accentBandStrength) }
           : {}),
@@ -2843,7 +2845,7 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                                 min={s.min}
                                 max={s.max}
                                 step={s.step}
-                                decimals={s.key === 'valleyPeakWidth' ? 3 : undefined}
+                                decimals={s.key === 'peakInvertFeather' ? 3 : undefined}
                                 compact
                                 accentClass="accent-[#D9A754]"
                                 onChange={(next) =>

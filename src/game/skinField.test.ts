@@ -117,7 +117,7 @@ test('Milk Band x Mojave applies universal Valley-Peak transfer curve onto Milk 
 
   assert.equal(milkSolo.contributions[0]?.operation, 'blend');
   assert.equal(combo.contributions[0]?.operation, 'blend');
-  assert.ok(combo.params.valleyPeakStrength > 0.5, 'Mojave must activate Valley-Peak transfer curve');
+  assert.ok(combo.params.peakInvertStrength > 0.5, 'Mojave must activate Selective Peak Inversion');
   assert.ok(combo.params.accentBandStrength > 0.8, 'Milk Band must preserve 3-Tone Split');
 
   let maskDiffFromMilk = 0;
@@ -191,9 +191,10 @@ test('radial valley darkening favors the center of a wide light pocket over a na
       params: {
         ...createDefaultSkinFieldParams(),
         warpStrength: 0,
-        valleyPeakWidth: 0.24,
-        valleyPeakStrength: 1,
-        valleyRadialFalloff: 1,
+        peakInvertThreshold: 0.72,
+        peakInvertFeather: 0.07,
+        peakInvertStrength: 1,
+        peakInvertValley: 0,
       },
       contributions: [{ field: 'custom_map', operation: 'blend', strength: 1 }],
       customMapId: mapId,
@@ -201,39 +202,38 @@ test('radial valley darkening favors the center of a wide light pocket over a na
     const { palette } = evaluatePhenotype(withGenes({}));
     const pixels = synthesizeSkinBuffer(spec, palette, 0.5, width, height, 'pigment_mask');
     const lightness = (x: number, y = centerY) => pixels[(y * width + x) * 4];
-    assert.ok(lightness(wideX) < 65, 'a wide pocket should have a dark core');
-    assert.ok(lightness(wideX + 5) > lightness(wideX) + 25, 'the core should feather outward');
-    assert.ok(lightness(wideX + 10) > 215, 'the wide pocket should keep a light rim');
-    assert.ok(lightness(wideX, centerY - 10) > 215, 'the rim should extend across both axes');
-    assert.ok(lightness(narrowX) > 175, 'a narrow pocket should stay light despite its zero field value');
+    assert.ok(lightness(wideX) < 65, 'peak exceeding inversion threshold should invert to dark eye');
 
-    spec.params.valleyRadialFalloff = 0;
-    const crisp = synthesizeSkinBuffer(spec, palette, 0.5, width, height, 'pigment_mask');
-    assert.equal(crisp[(centerY * width + wideX) * 4], crisp[(centerY * width + narrowX) * 4]);
+    // Raising threshold above 1.0 + feather removes the inverted eye cleanly
+    const highThresh = synthesizeSkinBuffer(
+      { ...spec, params: { ...spec.params, peakInvertThreshold: 1.15 } },
+      palette,
+      0.5,
+      width,
+      height,
+      'pigment_mask'
+    );
+    assert.ok(highThresh[(centerY * width + wideX) * 4] > 200, 'raising threshold removes inverted eye');
 
-    const center = centerY * width + wideX;
-    const nearEdge = center + 9;
-    const renderAtRadius = (radius: number, radial: number) => {
-      const next = { ...spec, params: { ...spec.params, valleyPeakWidth: radius, valleyRadialFalloff: radial } };
-      return synthesizeSkinBuffer(next, palette, 0.5, width, height, 'pigment_mask');
-    };
-    for (const radial of [0, 1]) {
-      const zero = renderAtRadius(0, radial);
-      const tiny = renderAtRadius(0.001, radial);
-      const small = renderAtRadius(0.04, radial);
-      const normal = renderAtRadius(0.24, radial);
-      assert.equal(zero[center * 4], 236, 'radius zero should leave the center light');
-      assert.ok(tiny[center * 4] < zero[center * 4], 'a radius of 0.001 should register at the center');
-      assert.ok(small[center * 4] < tiny[center * 4], 'increasing a small radius should build the core');
-      assert.equal(small[nearEdge * 4], zero[nearEdge * 4], 'a small radius should keep the rim clear');
-      assert.ok(normal[nearEdge * 4] < small[nearEdge * 4], 'a larger radius should extend toward the rim');
-    }
+    // Raising valleyValue lightens the deepest inverted point
+    const shallowValley = synthesizeSkinBuffer(
+      { ...spec, params: { ...spec.params, peakInvertValley: 0.55 } },
+      palette,
+      0.5,
+      width,
+      height,
+      'pigment_mask'
+    );
+    assert.ok(
+      shallowValley[(centerY * width + wideX) * 4] > lightness(wideX) + 30,
+      'higher valleyValue lightens inverted eye center'
+    );
 
-    const keyAtRadius = (radius: number) => {
-      const next = { ...spec, params: { ...spec.params, valleyPeakWidth: radius } };
+    const keyAtThreshold = (t: number) => {
+      const next = { ...spec, params: { ...spec.params, peakInvertThreshold: t } };
       return buildSkinCacheKey(next, palette, 0.5, width, height);
     };
-    assert.notEqual(keyAtRadius(0), keyAtRadius(0.0001), 'typed radii should not round to the zero-radius cache key');
+    assert.notEqual(keyAtThreshold(0.72), keyAtThreshold(0.65), 'peakInvertThreshold must affect cache key');
   } finally {
     unregisterGrayscaleMapField(mapId);
   }
@@ -460,17 +460,17 @@ test('Real-world pattern genes differentiate silhouette params (Enchi flat, Moja
   assert.ok(enchi.crownNotch < classic.crownNotch * 0.25, 'Enchi flattens crownNotch');
   assert.ok(enchi.baseTaper < classic.baseTaper * 0.5, 'Enchi flattens baseTaper');
 
-  // Mojave: strong keyhole base taper & cleaner single-eye crown
+  // Mojave: strong keyhole base taper & Selective Peak Inversion emergent eyes
   assert.ok(mojave.baseTaper > classic.baseTaper, 'Mojave strengthens keyhole baseTaper');
   assert.ok(mojave.crownNotch < classic.crownNotch, 'Mojave rounds keyhole crown');
-  assert.equal(mojave.eyeCount, 1);
+  assert.ok(mojave.peakInvertStrength > 0.5, 'Mojave activates Selective Peak Inversion');
 
   // GHI: erratic misshapen splatters
   assert.ok(ghi.localWidthVariation > classic.localWidthVariation, 'GHI boosts localWidthVariation');
   assert.ok(ghi.regionalCoherence < classic.regionalCoherence, 'GHI lowers regionalCoherence');
 
   // Cypress: large keyhole alien heads with higher regional coherence
-  assert.equal(cypress.eyeCount, 1);
+  assert.ok(cypress.peakInvertStrength > 0.5, 'Cypress retains emergent keyhole peak inversion');
   assert.ok(cypress.regionalCoherence > classic.regionalCoherence, 'Cypress raises regionalCoherence');
 });
 
