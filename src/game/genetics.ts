@@ -1,6 +1,8 @@
 import {
+  type ChromatophoreFilterSpec,
   applyAlbinoDcu,
   applyAxanthicDcu,
+  applyCustomDcuFilter,
   applyDesertGhostDcu,
   applyFireVibrancyDcu,
   applyHypoDcu,
@@ -666,9 +668,15 @@ function applyBuiltinParamOverrides(
   if (!po) return;
   if (typeof po.coverage === 'number') params.coverage = po.coverage;
   if (typeof po.frequency === 'number') params.frequency = po.frequency;
+  if (typeof po.frequencyU === 'number') params.frequencyU = po.frequencyU;
+  if (typeof po.frequencyV === 'number') params.frequencyV = po.frequencyV;
   if (typeof po.aspectRatio === 'number') params.aspectRatio = po.aspectRatio;
   if (typeof po.warpStrength === 'number') params.warpStrength = po.warpStrength;
   if (typeof po.dorsalBias === 'number') params.dorsalBias = po.dorsalBias;
+  if (typeof po.dorsalStripe === 'number') params.dorsalStripe = po.dorsalStripe;
+  if (typeof po.flankClear === 'number') params.flankClear = po.flankClear;
+  if (typeof po.dorsalRails === 'number') params.dorsalRails = po.dorsalRails;
+  if (typeof po.dorsalBeading === 'number') params.dorsalBeading = po.dorsalBeading;
   if (po.dorsalBiasRegion) params.dorsalBiasRegion = po.dorsalBiasRegion;
   if (typeof po.symmetry === 'number') params.symmetry = po.symmetry;
   if (typeof po.widthContrast === 'number') params.widthContrast = po.widthContrast;
@@ -676,16 +684,22 @@ function applyBuiltinParamOverrides(
   if (typeof po.crownNotch === 'number') params.crownNotch = po.crownNotch;
   if (typeof po.localWidthVariation === 'number') params.localWidthVariation = po.localWidthVariation;
   if (typeof po.regionalCoherence === 'number') params.regionalCoherence = po.regionalCoherence;
+  if (typeof po.seedMobility === 'number') params.seedMobility = po.seedMobility;
+  if (typeof po.cellConnectivity === 'number') params.cellConnectivity = po.cellConnectivity;
   if (typeof po.eyeCount === 'number') params.eyeCount = po.eyeCount;
   if (typeof po.eyeStrength === 'number') params.eyeStrength = po.eyeStrength;
   if (typeof po.edgeSoftness === 'number') params.edgeSoftness = po.edgeSoftness;
   if (typeof po.blush === 'number') params.blush = po.blush;
   if (typeof po.flankFlame === 'number') params.flankFlame = po.flankFlame;
   if (typeof po.speckleAmount === 'number') params.speckleAmount = po.speckleAmount;
+  if (typeof po.speckleSizeMin === 'number') params.speckleSizeMin = po.speckleSizeMin;
+  if (typeof po.speckleSizeMax === 'number') params.speckleSizeMax = po.speckleSizeMax;
   if (typeof po.calicoRise === 'number') params.calicoRise = po.calicoRise;
   if (typeof po.piebaldAmount === 'number') params.piebaldAmount = po.piebaldAmount;
   if (typeof po.scaleRelief === 'number') params.scaleRelief = po.scaleRelief;
   if (typeof po.accentBandStrength === 'number') params.accentBandStrength = po.accentBandStrength;
+  if (typeof po.patternSplitThreshold === 'number') params.patternSplitThreshold = po.patternSplitThreshold;
+  if (typeof po.baseSplitThreshold === 'number') params.baseSplitThreshold = po.baseSplitThreshold;
   if (typeof po.peakInvertThreshold === 'number') params.peakInvertThreshold = po.peakInvertThreshold;
   if (typeof po.peakInvertFeather === 'number') params.peakInvertFeather = po.peakInvertFeather;
   if (typeof po.peakInvertStrength === 'number') params.peakInvertStrength = po.peakInvertStrength;
@@ -1259,26 +1273,62 @@ function colorDistance(hexA: string, hexB: string): number {
  * 3) Melanin & xanthophore filters (Axanthic, Hypo, Ultramel, Desert Ghost, Albino, Lavender Albino, Leucistic)
  * 4) Chromatic Inversion (flips every final RGB color regardless of prior layers)
  */
+export const BUILTIN_DEFAULT_DCU_FILTERS: Partial<
+  Record<LocusId, { dcu1x: ChromatophoreFilterSpec; dcu2x?: ChromatophoreFilterSpec }>
+> = {
+  pastel: {
+    dcu1x: { melaninScale: 0.72, xanthoScale: 1.24, erythroScale: 1.0, iridoScale: 1.0, leucoLift: 0.12 },
+    dcu2x: { melaninScale: 0.50, xanthoScale: 1.38, erythroScale: 1.0, iridoScale: 1.0, leucoLift: 0.24 },
+  },
+  axanthic: {
+    dcu1x: { melaninScale: 1.0, xanthoScale: 0.16, erythroScale: 0.18, iridoScale: 1.0, leucoLift: 0.0 },
+  },
+  hypo: {
+    dcu1x: { melaninScale: 0.45, xanthoScale: 1.05, erythroScale: 1.0, iridoScale: 1.0, leucoLift: 0.22 },
+  },
+  ultramel: {
+    dcu1x: { melaninScale: 0.6, xanthoScale: 1.25, erythroScale: 1.65, iridoScale: 1.0, leucoLift: -0.14 },
+  },
+  desertghost: {
+    dcu1x: { melaninScale: 0.92, xanthoScale: 1.18, erythroScale: 1.0, iridoScale: 1.0, leucoLift: 0.10 },
+  },
+  albino: {
+    dcu1x: { melaninScale: 0.0, xanthoScale: 1.25, erythroScale: 1.15, iridoScale: 1.0, leucoLift: 0.28 },
+  },
+  lavenderalbino: {
+    dcu1x: { melaninScale: 0.0, xanthoScale: 1.15, erythroScale: 1.10, iridoScale: 1.25, leucoLift: 0.30 },
+  },
+};
+
+export function getBuiltinDefaultDcuFilter(
+  locusId: LocusId,
+  copies: 1 | 2 = 1
+): ChromatophoreFilterSpec | undefined {
+  const entry = BUILTIN_DEFAULT_DCU_FILTERS[locusId];
+  if (!entry) return undefined;
+  return copies === 2 && entry.dcu2x ? entry.dcu2x : entry.dcu1x;
+}
+
 function derivePalette(
   genotype: Genotype,
   polygenicSeed = 0.5,
   modAlleles?: ModAlleleMap
 ): SnakePalette {
-  const effPal = (loc: LocusId): 0 | 1 | 2 =>
-    hasBuiltinPaletteOverride(loc) ? 0 : countAlleles(genotype[loc]);
-  const bel =
-    !hasBuiltinPaletteOverride('mojave') && !hasBuiltinPaletteOverride('lesser') && isBlueEyedLeucistic(genotype);
-  const blackEl = !hasBuiltinPaletteOverride('fire') && isBlackEyedLeucistic(genotype);
-  const ivory = !hasBuiltinPaletteOverride('yellowbelly') && isIvory(genotype);
-  const eightBall = !hasBuiltinPaletteOverride('blackpastel') && isEightBall(genotype);
-  const albino = effPal('albino') === 2;
-  const lavenderAlbino = effPal('lavenderalbino') === 2;
-  const ultramel = effPal('ultramel') === 2;
-  const axanthic = effPal('axanthic') === 2;
+  // Always keep every gene's native built-in palette & DCU math active; sparse Dev Gene Editor
+  // overrides patch ONLY the specific swatch(es) or DCU handles the user explicitly edited!
+  const effPal = (loc: LocusId): 0 | 1 | 2 => countAlleles(genotype[loc]);
+  const bel = isBlueEyedLeucistic(genotype);
+  const blackEl = isBlackEyedLeucistic(genotype);
+  const ivory = isIvory(genotype);
+  const eightBall = isEightBall(genotype);
+  const albino = countAlleles(genotype.albino) === 2;
+  const lavenderAlbino = countAlleles(genotype.lavenderalbino) === 2;
+  const ultramel = countAlleles(genotype.ultramel) === 2;
+  const axanthic = countAlleles(genotype.axanthic) === 2;
   const piebald = countAlleles(genotype.piebald) === 2;
-  const desertGhost = effPal('desertghost') === 2;
-  const hypo = effPal('hypo') === 2;
-  const pastel = effPal('pastel');
+  const desertGhost = countAlleles(genotype.desertghost) === 2;
+  const hypo = countAlleles(genotype.hypo) === 2;
+  const pastel = countAlleles(genotype.pastel);
   const enchi = effPal('enchi');
   const mojave = effPal('mojave');
   const lesser = effPal('lesser');
@@ -1324,6 +1374,8 @@ function derivePalette(
   let patternPrimary = '#2E2219';
   let patternSecondary = '#D8B376';
   let accentColor: string | undefined;
+  let baseAccentColor: string | undefined;
+  let speckleColor: string | undefined;
   let belly = '#F3EAD8';
   let outline = '#1F1711';
   let eyeIris = '#7C5D3B';
@@ -1590,33 +1642,6 @@ function derivePalette(
         : ov.palette1x
       : undefined;
 
-    if (palOv) {
-      const rawW = clamp(palOv.pigmentWeight ?? 1.0, 0.2, 1);
-      const mixAmt = hasExisting ? Math.min(rawW * 0.82, 0.78) : rawW;
-      base = mixHex(base, palOv.base, mixAmt);
-      patternPrimary = mixHex(patternPrimary, palOv.patternPrimary, hasExisting ? Math.min(mixAmt + 0.08, 0.85) : rawW);
-      if (palOv.patternSecondary) {
-        patternSecondary = mixHex(patternSecondary, palOv.patternSecondary, mixAmt);
-      }
-      if (palOv.headBlush) {
-        headBlush = mixHex(headBlush, palOv.headBlush, mixAmt);
-      } else {
-        headBlush = mixHex(headBlush, palOv.base, mixAmt);
-      }
-      if (palOv.belly) belly = mixHex(belly, palOv.belly, mixAmt);
-      if (palOv.outline) outline = mixHex(outline, palOv.outline, mixAmt);
-      if (palOv.eyeIris && !albino && !lavenderAlbino) eyeIris = palOv.eyeIris;
-      if (palOv.accentColor) accentColor = palOv.accentColor;
-      addPigmentVoice(palOv.base, count === 2 ? Math.max(0.75, rawW) : rawW * 0.8);
-
-      const op = palOv.bodyOpacity;
-      if (op !== undefined && op < 0.99) {
-        translucentSum += op;
-        translucentCount++;
-      }
-      continue;
-    }
-
     const rawDosage = count === 2 ? profile.dosage2x : profile.dosage1x;
     const mixAmt = hasExisting ? Math.min(rawDosage, 0.62) : rawDosage;
     const targetBase = count === 2 ? profile.superBaseHex : profile.baseHex;
@@ -1634,10 +1659,40 @@ function derivePalette(
     if (profile.accentHex && !accentColor) accentColor = profile.accentHex;
     addPigmentVoice(profile.voiceHex, count === 2 ? profile.voiceWeight2x : profile.voiceWeight1x);
 
-    const op = count === 2 ? (profile.bodyOpacity2x ?? profile.bodyOpacity1x) : profile.bodyOpacity1x;
-    if (op !== undefined && op < 0.99) {
-      translucentSum += op;
+    const nativeOp = count === 2 ? (profile.bodyOpacity2x ?? profile.bodyOpacity1x) : profile.bodyOpacity1x;
+    const finalOp = palOv?.bodyOpacity !== undefined ? palOv.bodyOpacity : nativeOp;
+    if (finalOp !== undefined && finalOp < 0.99) {
+      translucentSum += finalOp;
       translucentCount++;
+    }
+
+    if (palOv) {
+      const rawW = clamp(palOv.pigmentWeight ?? 1.0, 0.2, 1);
+      const ovMix = hasExisting ? Math.min(rawW * 0.82, 0.78) : 1.0;
+      if (palOv.base) base = ovMix >= 0.99 ? palOv.base : mixHex(base, palOv.base, ovMix);
+      if (palOv.patternPrimary) {
+        patternPrimary = ovMix >= 0.99 ? palOv.patternPrimary : mixHex(patternPrimary, palOv.patternPrimary, ovMix);
+      }
+      if (palOv.patternSecondary) {
+        patternSecondary = ovMix >= 0.99 ? palOv.patternSecondary : mixHex(patternSecondary, palOv.patternSecondary, ovMix);
+      }
+      if (palOv.headBlush) {
+        headBlush = ovMix >= 0.99 ? palOv.headBlush : mixHex(headBlush, palOv.headBlush, ovMix);
+      }
+      if (palOv.belly) belly = ovMix >= 0.99 ? palOv.belly : mixHex(belly, palOv.belly, ovMix);
+      if (palOv.outline) outline = ovMix >= 0.99 ? palOv.outline : mixHex(outline, palOv.outline, ovMix);
+      if (palOv.eyeIris && !albino && !lavenderAlbino) eyeIris = palOv.eyeIris;
+      if (palOv.accentColor) accentColor = palOv.accentColor;
+      if (palOv.baseAccentColor) baseAccentColor = palOv.baseAccentColor;
+      if (palOv.speckleColor) speckleColor = palOv.speckleColor;
+      if (palOv.dcuFilter) {
+        base = applyCustomDcuFilter(base, palOv.dcuFilter);
+        patternPrimary = applyCustomDcuFilter(patternPrimary, palOv.dcuFilter);
+        patternSecondary = applyCustomDcuFilter(patternSecondary, palOv.dcuFilter);
+        headBlush = applyCustomDcuFilter(headBlush, palOv.dcuFilter);
+        if (accentColor) accentColor = applyCustomDcuFilter(accentColor, palOv.dcuFilter);
+        if (baseAccentColor) baseAccentColor = applyCustomDcuFilter(baseAccentColor, palOv.dcuFilter);
+      }
     }
 
     if (
@@ -1663,8 +1718,8 @@ function derivePalette(
 
   // Tricolor Milk Band (Base Pigment Generator: cream / jet-black / vivid scarlet)
   // Establishes its own tricolor base unless overridden by a strong elemental/melanistic/sunset base,
-  // so Pastel, Mojave, Axanthic, Albino, Hypo, and Desert Ghost transform Milk Band natively!
-  if (milksnake >= 1 && !cobblestone) {
+  // so Pastel, Mojave, Axanthic, Albino, Hypo, Cobblestone, and Desert Ghost transform Milk Band natively!
+  if (milksnake >= 1) {
     accentColor = milksnake === 2 ? '#D92F23' : '#C93C2B';
     if (!hasElemental && !sunset && !isStrongMelanistic && ghi === 0 && blackpastel === 0) {
       base = '#F2E4BE';
@@ -1683,6 +1738,10 @@ function derivePalette(
 
   if (banana >= 1) {
     const banBase = banana === 2 ? '#FFE37A' : '#F4CF67';
+    // Authentic Banana freckles are dark chocolate / near-black (unless albino)
+    if (!speckleColor && !albino && !lavenderAlbino) {
+      speckleColor = '#1C1513';
+    }
     const banPrim = banana === 2 ? '#DFBEE8' : '#B997C9';
     addPigmentVoice(banBase, banana === 2 ? 0.8 : 0.65);
     if (hasElemental || sunset || isStrongMelanistic || raindrop) {
@@ -1710,8 +1769,11 @@ function derivePalette(
     addPigmentVoice('#8E6F9E', 0.62);
   }
 
-  // Apply Dev Gene Editor palette overrides for non-elemental Core & Fun loci
+  // Apply sparse Dev Gene Editor palette overrides for non-elemental Core & Fun loci
+  // (Color swatches on built-in DCU filter genes are deferred until AFTER the DCU filter stage
+  // so editing e.g. Outline on Lavender Albino changes ONLY Outline and never double-filters!)
   let appliedBuiltinPaletteCount = 0;
+  const deferredDcuGeneColorOverrides: Array<{ pal: NonNullable<BuiltinGeneOverride['palette1x']>; hasOther: boolean }> = [];
   for (const loc of LOCI_ORDER) {
     if (ELEMENTAL_LOCI_SET.has(loc)) continue;
     const ov = getBuiltinGeneOverride(loc);
@@ -1722,31 +1784,54 @@ function derivePalette(
     if (def.mode === 'recessive' && count < 2) continue;
     const pal = count === 2 && ov.palette2x ? ov.palette2x : ov.palette1x;
     const hasOtherDrivers =
-      hasPriorPigment || hasElemental || banana >= 1 || appliedBuiltinPaletteCount > 0;
-    const rawW = clamp(pal.pigmentWeight ?? 1.0, 0.2, 1);
-    const w = hasOtherDrivers ? clamp(rawW * 0.82, 0.25, 0.92) : rawW;
-    const secW = hasOtherDrivers ? clamp(w * 0.9, 0.25, 0.94) : rawW;
-    base = mixHex(base, pal.base, w);
-    patternPrimary = mixHex(patternPrimary, pal.patternPrimary, secW);
-    if (pal.patternSecondary) {
-      patternSecondary = mixHex(patternSecondary, pal.patternSecondary, secW);
-    }
-    if (pal.headBlush) {
-      headBlush = mixHex(headBlush, pal.headBlush, secW);
-    } else {
-      headBlush = mixHex(headBlush, pal.base, secW);
-    }
-    if (pal.accentColor) {
-      accentColor = accentColor ? mixHex(accentColor, pal.accentColor, 0.6) : pal.accentColor;
-    }
-    if (pal.belly) belly = mixHex(belly, pal.belly, w * 0.85);
-    if (pal.outline) outline = mixHex(outline, pal.outline, w * 0.8);
-    if (pal.eyeIris) eyeIris = mixHex(eyeIris, pal.eyeIris, w * 0.85);
+      hasElemental || appliedBuiltinPaletteCount > 0 || (loc !== 'banana' && banana >= 1);
     if (typeof pal.bodyOpacity === 'number' && pal.bodyOpacity < bodyOpacity) {
       bodyOpacity = clamp(pal.bodyOpacity, 0.28, 1);
     }
-    pigmentVoices.push({ hex: pal.base, weight: w });
-    appliedBuiltinPaletteCount++;
+    if (BUILTIN_DEFAULT_DCU_FILTERS[loc]) {
+      deferredDcuGeneColorOverrides.push({ pal, hasOther: hasOtherDrivers });
+      continue;
+    }
+    const rawW = clamp(pal.pigmentWeight ?? 1.0, 0.2, 1);
+    const w = hasOtherDrivers ? clamp(rawW * 0.82, 0.25, 0.92) : 1.0;
+    const secW = hasOtherDrivers ? clamp(w * 0.9, 0.25, 0.94) : 1.0;
+    if (pal.base) base = w >= 0.99 ? pal.base : mixHex(base, pal.base, w);
+    if (pal.patternPrimary) {
+      patternPrimary = secW >= 0.99 ? pal.patternPrimary : mixHex(patternPrimary, pal.patternPrimary, secW);
+    }
+    if (pal.patternSecondary) {
+      patternSecondary = secW >= 0.99 ? pal.patternSecondary : mixHex(patternSecondary, pal.patternSecondary, secW);
+    }
+    if (pal.headBlush) {
+      headBlush = secW >= 0.99 ? pal.headBlush : mixHex(headBlush, pal.headBlush, secW);
+    }
+    if (pal.accentColor) {
+      accentColor = accentColor && hasOtherDrivers ? mixHex(accentColor, pal.accentColor, 0.6) : pal.accentColor;
+    }
+    if (pal.baseAccentColor) {
+      baseAccentColor =
+        baseAccentColor && hasOtherDrivers
+          ? mixHex(baseAccentColor, pal.baseAccentColor, 0.6)
+          : pal.baseAccentColor;
+    }
+    if (pal.speckleColor) {
+      speckleColor = pal.speckleColor;
+    }
+    if (pal.belly) belly = w >= 0.99 ? pal.belly : mixHex(belly, pal.belly, w * 0.85);
+    if (pal.outline) outline = w >= 0.99 ? pal.outline : mixHex(outline, pal.outline, w * 0.8);
+    if (pal.eyeIris) eyeIris = w >= 0.99 ? pal.eyeIris : mixHex(eyeIris, pal.eyeIris, w * 0.85);
+    if (pal.dcuFilter) {
+      base = applyCustomDcuFilter(base, pal.dcuFilter);
+      patternPrimary = applyCustomDcuFilter(patternPrimary, pal.dcuFilter);
+      patternSecondary = applyCustomDcuFilter(patternSecondary, pal.dcuFilter);
+      headBlush = applyCustomDcuFilter(headBlush, pal.dcuFilter);
+      if (accentColor) accentColor = applyCustomDcuFilter(accentColor, pal.dcuFilter);
+      if (baseAccentColor) baseAccentColor = applyCustomDcuFilter(baseAccentColor, pal.dcuFilter);
+    }
+    if (pal.base) {
+      pigmentVoices.push({ hex: pal.base, weight: w });
+      appliedBuiltinPaletteCount++;
+    }
   }
 
   // Blend active visual Workshop / local Gene Pack palettes BEFORE melanin/albino/invert filters
@@ -1846,22 +1931,52 @@ function derivePalette(
     if (mottleColorB) mottleColorB = applyFireVibrancyDcu(mottleColorB, 'base');
   }
 
+  const getCustomDcuOverride = (
+    locusId: LocusId,
+    copies: 1 | 2 = 1
+  ): ChromatophoreFilterSpec | undefined => {
+    const ov = getBuiltinGeneOverride(locusId);
+    if (!ov) return undefined;
+    if (copies === 2 && ov.palette2x?.dcuFilter) return ov.palette2x.dcuFilter;
+    return ov.palette1x?.dcuFilter;
+  };
+
+  const applyCustomDcuToAll = (spec: ChromatophoreFilterSpec, includeOutlineAndEye = false): void => {
+    base = applyCustomDcuFilter(base, spec);
+    patternPrimary = applyCustomDcuFilter(patternPrimary, spec);
+    patternSecondary = applyCustomDcuFilter(patternSecondary, spec);
+    headBlush = applyCustomDcuFilter(headBlush, spec);
+    if (accentColor) accentColor = applyCustomDcuFilter(accentColor, spec);
+    if (baseAccentColor) baseAccentColor = applyCustomDcuFilter(baseAccentColor, spec);
+    if (mottleColorA) mottleColorA = applyCustomDcuFilter(mottleColorA, spec);
+    if (mottleColorB) mottleColorB = applyCustomDcuFilter(mottleColorB, spec);
+    if (includeOutlineAndEye) {
+      outline = applyCustomDcuFilter(outline, spec);
+      eyeIris = applyCustomDcuFilter(eyeIris, spec);
+    }
+  };
+
   // Universal Pastel filter: lifts leucophore brightness, softens melanin, strong blushing
   // across ANY palette (Classic -> lemon-gold; Milk Band -> ivory/slate/coral; Green Tree -> mint; Water -> sky-aqua!)
   if (pastel >= 1 && !bel && !blackEl && !ivory) {
     const isSuper = pastel === 2;
-    base = applyPastelDcu(base, { isSuper, role: 'base', isClassicBase });
-    patternPrimary = applyPastelDcu(patternPrimary, { isSuper, role: 'primary', isClassicBase });
-    patternSecondary = applyPastelDcu(patternSecondary, { isSuper, role: 'secondary', isClassicBase });
-    headBlush = applyPastelDcu(headBlush, { isSuper, role: 'head', isClassicBase });
-    if (accentColor) {
-      accentColor = applyPastelDcu(accentColor, { isSuper, role: 'accent', isClassicBase });
-    }
-    if (mottleColorA) {
-      mottleColorA = applyPastelDcu(mottleColorA, { isSuper, role: 'base', isClassicBase: false });
-    }
-    if (mottleColorB) {
-      mottleColorB = applyPastelDcu(mottleColorB, { isSuper, role: 'base', isClassicBase: false });
+    const customPastelDcu = getCustomDcuOverride('pastel', isSuper ? 2 : 1);
+    if (customPastelDcu) {
+      applyCustomDcuToAll(customPastelDcu);
+    } else {
+      base = applyPastelDcu(base, { isSuper, role: 'base', isClassicBase });
+      patternPrimary = applyPastelDcu(patternPrimary, { isSuper, role: 'primary', isClassicBase });
+      patternSecondary = applyPastelDcu(patternSecondary, { isSuper, role: 'secondary', isClassicBase });
+      headBlush = applyPastelDcu(headBlush, { isSuper, role: 'head', isClassicBase });
+      if (accentColor) {
+        accentColor = applyPastelDcu(accentColor, { isSuper, role: 'accent', isClassicBase });
+      }
+      if (mottleColorA) {
+        mottleColorA = applyPastelDcu(mottleColorA, { isSuper, role: 'base', isClassicBase: false });
+      }
+      if (mottleColorB) {
+        mottleColorB = applyPastelDcu(mottleColorB, { isSuper, role: 'base', isClassicBase: false });
+      }
     }
     if (!albino && !lavenderAlbino) {
       eyeIris = isSuper ? '#77A876' : '#7C9E6C';
@@ -1871,47 +1986,56 @@ function derivePalette(
   const preAlbinoBase = base;
 
   if (axanthic) {
-    // True Axanthism (DCU): suppresses Xanthophores (yellow) & Erythrophores (red/orange)
-    // across ALL zones (including accent & mods) while leaving Melanophores, Iridophores (blue/green->blue!),
-    // and Leucophores untouched!
-    const xanKeep = sunset ? 0.16 : 0.08;
-    const eryKeep = sunset ? 0.22 : 0.1;
-    base = applyAxanthicDcu(base, { xanKeep, eryKeep, coolBias: 0.05 });
-    patternPrimary = applyAxanthicDcu(patternPrimary, { xanKeep, eryKeep, coolBias: 0.03 });
-    patternSecondary = applyAxanthicDcu(patternSecondary, { xanKeep, eryKeep, coolBias: 0.04 });
-    headBlush = applyAxanthicDcu(headBlush, { xanKeep, eryKeep, coolBias: 0.04 });
-    outline = applyAxanthicDcu(outline, { xanKeep: 0.05, eryKeep: 0.05, coolBias: 0.02 });
-    eyeIris = applyAxanthicDcu(eyeIris, { xanKeep: 0.08, eryKeep: 0.08, coolBias: 0.04 });
-    if (accentColor) {
-      accentColor = applyAxanthicDcu(accentColor, { xanKeep, eryKeep, coolBias: 0.04 });
-    }
-    if (mottleColorA) {
-      mottleColorA = applyAxanthicDcu(mottleColorA, { xanKeep, eryKeep, coolBias: 0.04 });
-    }
-    if (mottleColorB) {
-      mottleColorB = applyAxanthicDcu(mottleColorB, { xanKeep, eryKeep, coolBias: 0.04 });
+    const customAxanthicDcu = getCustomDcuOverride('axanthic', 1);
+    if (customAxanthicDcu) {
+      applyCustomDcuToAll(customAxanthicDcu, true);
+    } else {
+      // True Axanthism (DCU): strongly reduces Xanthophores (yellow) & Erythrophores (red/orange)
+      // across ALL zones while keeping a subtle biological floor (not flat 100% desaturation)
+      // and leaving Melanophores, Iridophores (blue/cyan/violet & green->blue!), and Leucophores intact!
+      const xanKeep = sunset ? 0.28 : 0.16;
+      const eryKeep = sunset ? 0.34 : 0.18;
+      base = applyAxanthicDcu(base, { xanKeep, eryKeep, coolBias: 0.04 });
+      patternPrimary = applyAxanthicDcu(patternPrimary, { xanKeep, eryKeep, coolBias: 0.03 });
+      patternSecondary = applyAxanthicDcu(patternSecondary, { xanKeep, eryKeep, coolBias: 0.04 });
+      headBlush = applyAxanthicDcu(headBlush, { xanKeep, eryKeep, coolBias: 0.04 });
+      outline = applyAxanthicDcu(outline, { xanKeep: 0.08, eryKeep: 0.08, coolBias: 0.02 });
+      eyeIris = applyAxanthicDcu(eyeIris, { xanKeep: 0.12, eryKeep: 0.12, coolBias: 0.04 });
+      if (accentColor) {
+        accentColor = applyAxanthicDcu(accentColor, { xanKeep, eryKeep, coolBias: 0.04 });
+      }
+      if (mottleColorA) {
+        mottleColorA = applyAxanthicDcu(mottleColorA, { xanKeep, eryKeep, coolBias: 0.04 });
+      }
+      if (mottleColorB) {
+        mottleColorB = applyAxanthicDcu(mottleColorB, { xanKeep, eryKeep, coolBias: 0.04 });
+      }
     }
   }
 
   if (hypo && !albino && !lavenderAlbino) {
-    // Hypomelanistic DCU filter: reduces dark melanin uniformly across any palette
-    base = applyHypoDcu(base, 'base');
-    patternPrimary = applyHypoDcu(patternPrimary, 'primary');
-    patternSecondary = applyHypoDcu(patternSecondary, 'secondary');
-    outline = applyHypoDcu(outline, 'outline');
-    headBlush = applyHypoDcu(headBlush, 'head');
-    if (accentColor) accentColor = applyHypoDcu(accentColor, 'accent');
+    const customHypoDcu = getCustomDcuOverride('hypo', 1);
+    if (customHypoDcu) {
+      applyCustomDcuToAll(customHypoDcu, true);
+    } else {
+      // Hypomelanistic DCU filter: reduces dark melanin uniformly across any palette
+      base = applyHypoDcu(base, 'base');
+      patternPrimary = applyHypoDcu(patternPrimary, 'primary');
+      patternSecondary = applyHypoDcu(patternSecondary, 'secondary');
+      outline = applyHypoDcu(outline, 'outline');
+      headBlush = applyHypoDcu(headBlush, 'head');
+      if (accentColor) accentColor = applyHypoDcu(accentColor, 'accent');
+    }
   }
 
   if (ultramel && !albino && !lavenderAlbino) {
+    // TYRP1 (OCA3) rufous hypomelanism driven purely by the 5 DCU handles (1:1 with Dev Gene Editor sliders)
     isAlbino = true;
-    base = mixHex(base, '#E3A74F', hasElemental ? 0.45 : 0.82);
-    patternPrimary = mixHex(patternPrimary, '#8E5329', 0.72);
-    patternSecondary = mixHex(patternSecondary, '#F7D79A', 0.65);
-    outline = mixHex(outline, '#6B3D1D', 0.7);
+    const ultramelDcu =
+      getCustomDcuOverride('ultramel', 1) ?? BUILTIN_DEFAULT_DCU_FILTERS.ultramel!.dcu1x;
+    applyCustomDcuToAll(ultramelDcu, true);
     eyeIris = '#9B354D';
     eyePupil = '#4A0F1F';
-    headBlush = mixHex(headBlush, '#EAC17D', 0.65);
   }
 
   if (monarch && !albino && !lavenderAlbino) {
@@ -1924,59 +2048,96 @@ function derivePalette(
   }
 
   if (desertGhost && !albino && !lavenderAlbino) {
-    // High-contrast clean DCU brightening without browning
-    base = applyDesertGhostDcu(base, 'base');
-    patternPrimary = applyDesertGhostDcu(patternPrimary, 'primary');
-    patternSecondary = applyDesertGhostDcu(patternSecondary, 'secondary');
-    headBlush = applyDesertGhostDcu(headBlush, 'head');
-    if (accentColor) accentColor = applyDesertGhostDcu(accentColor, 'accent');
+    const customDgDcu = getCustomDcuOverride('desertghost', 1);
+    if (customDgDcu) {
+      applyCustomDcuToAll(customDgDcu);
+    } else {
+      // High-contrast clean DCU brightening without browning
+      base = applyDesertGhostDcu(base, 'base');
+      patternPrimary = applyDesertGhostDcu(patternPrimary, 'primary');
+      patternSecondary = applyDesertGhostDcu(patternSecondary, 'secondary');
+      headBlush = applyDesertGhostDcu(headBlush, 'head');
+      if (accentColor) accentColor = applyDesertGhostDcu(accentColor, 'accent');
+    }
   }
 
   if (albino && axanthic) {
     // Snow (Albino + Axanthic: zero melanin + suppressed xantho/erythro; structural blue Iri stays pale ice!)
     isAlbino = true;
-    base = applyAlbinoDcu(base, { lavenderTint: false });
-    patternPrimary = applyAlbinoDcu(patternPrimary, { isPatternChannel: true, lavenderTint: false });
-    patternSecondary = applyAlbinoDcu(patternSecondary, { lavenderTint: false });
+    const customAlbinoDcu = getCustomDcuOverride('albino', 1);
+    if (customAlbinoDcu) {
+      applyCustomDcuToAll(customAlbinoDcu);
+    } else {
+      base = applyAlbinoDcu(base, { lavenderTint: false });
+      patternPrimary = applyAlbinoDcu(patternPrimary, { isPatternChannel: true, lavenderTint: false });
+      patternSecondary = applyAlbinoDcu(patternSecondary, { lavenderTint: false });
+      headBlush = applyAlbinoDcu(headBlush, { lavenderTint: false });
+      if (accentColor) accentColor = applyAlbinoDcu(accentColor, { lavenderTint: false });
+    }
     belly = '#FFFDF9';
     outline = '#BBA9B8';
     eyeIris = '#F06A83';
     eyePupil = '#8E1730';
-    headBlush = applyAlbinoDcu(headBlush, { lavenderTint: false });
-    if (accentColor) accentColor = applyAlbinoDcu(accentColor, { lavenderTint: false });
   } else if (lavenderAlbino) {
     // Lavender Albino (DCU): removes melanin across ALL channels + soft violet-iridophore tint in former darks
     isAlbino = true;
-    base = applyAlbinoDcu(preAlbinoBase, { lavenderTint: true });
-    patternPrimary = applyAlbinoDcu(patternPrimary, { isPatternChannel: true, lavenderTint: true });
-    patternSecondary = applyAlbinoDcu(patternSecondary, { lavenderTint: true });
+    const customLavDcu = getCustomDcuOverride('lavenderalbino', 1);
+    if (customLavDcu) {
+      base = preAlbinoBase;
+      applyCustomDcuToAll(customLavDcu);
+    } else {
+      base = applyAlbinoDcu(preAlbinoBase, { lavenderTint: true });
+      patternPrimary = applyAlbinoDcu(patternPrimary, { isPatternChannel: true, lavenderTint: true });
+      patternSecondary = applyAlbinoDcu(patternSecondary, { lavenderTint: true });
+      headBlush = applyAlbinoDcu(headBlush, { lavenderTint: true });
+      if (accentColor) accentColor = applyAlbinoDcu(accentColor, { lavenderTint: true });
+      if (mottleColorA && mottleColorB) {
+        mottleColorA = applyAlbinoDcu(mottleColorA, { lavenderTint: true });
+        mottleColorB = applyAlbinoDcu(mottleColorB, { lavenderTint: true });
+      }
+    }
     belly = '#FAF4FF';
     outline = '#B47933';
-    headBlush = applyAlbinoDcu(headBlush, { lavenderTint: true });
-    if (accentColor) accentColor = applyAlbinoDcu(accentColor, { lavenderTint: true });
-    if (mottleColorA && mottleColorB) {
-      mottleColorA = applyAlbinoDcu(mottleColorA, { lavenderTint: true });
-      mottleColorB = applyAlbinoDcu(mottleColorB, { lavenderTint: true });
-    }
     eyeIris = '#F05988';
     eyePupil = '#7D1032';
   } else if (albino) {
     // Unified biological melanin-removal Albino (DCU): strips dark melanin to crisp ivory-white while preserving
     // underlying xanthophores, erythrophores (Milk Band scarlet!), and iridophores (Water/Emerald!)
     isAlbino = true;
-    base = applyAlbinoDcu(preAlbinoBase);
-    patternPrimary = applyAlbinoDcu(patternPrimary, { isPatternChannel: true });
-    patternSecondary = applyAlbinoDcu(patternSecondary);
+    const customAlbinoDcu = getCustomDcuOverride('albino', 1);
+    if (customAlbinoDcu) {
+      base = preAlbinoBase;
+      applyCustomDcuToAll(customAlbinoDcu);
+    } else {
+      base = applyAlbinoDcu(preAlbinoBase);
+      patternPrimary = applyAlbinoDcu(patternPrimary, { isPatternChannel: true });
+      patternSecondary = applyAlbinoDcu(patternSecondary);
+      headBlush = applyAlbinoDcu(headBlush);
+      if (accentColor) accentColor = applyAlbinoDcu(accentColor);
+      if (mottleColorA && mottleColorB) {
+        mottleColorA = applyAlbinoDcu(mottleColorA);
+        mottleColorB = applyAlbinoDcu(mottleColorB);
+      }
+    }
     belly = '#FFFDF7';
     outline = mixHex('#C9892C', base, 0.35);
-    headBlush = applyAlbinoDcu(headBlush);
-    if (accentColor) accentColor = applyAlbinoDcu(accentColor);
-    if (mottleColorA && mottleColorB) {
-      mottleColorA = applyAlbinoDcu(mottleColorA);
-      mottleColorB = applyAlbinoDcu(mottleColorB);
-    }
     eyeIris = '#F25A74';
     eyePupil = '#8C1028';
+  }
+
+  // Apply any explicit swatch overrides on DCU filter genes (e.g. Outline on Lavender Albino)
+  // AFTER the DCU filter stage so editing a single color swatch never double-filters or shifts other colors!
+  for (const { pal } of deferredDcuGeneColorOverrides) {
+    if (pal.base) base = pal.base;
+    if (pal.patternPrimary) patternPrimary = pal.patternPrimary;
+    if (pal.patternSecondary) patternSecondary = pal.patternSecondary;
+    if (pal.headBlush) headBlush = pal.headBlush;
+    if (pal.accentColor) accentColor = pal.accentColor;
+    if (pal.baseAccentColor) baseAccentColor = pal.baseAccentColor;
+    if (pal.speckleColor) speckleColor = pal.speckleColor;
+    if (pal.belly) belly = pal.belly;
+    if (pal.outline) outline = pal.outline;
+    if (pal.eyeIris) eyeIris = pal.eyeIris;
   }
 
   // Leucistic complexes (pure white coat with signature eyes)
@@ -2066,6 +2227,8 @@ function derivePalette(
     patternPrimary,
     patternSecondary,
     accentColor,
+    baseAccentColor,
+    speckleColor,
     belly,
     outline,
     eyeIris,
@@ -2100,14 +2263,22 @@ export function deriveSkinPhenotypeSpec(
 ): SkinPhenotypeSpec {
   const params = createDefaultSkinFieldParams();
   const contributions: FieldContribution[] = [];
+  const locusPrimaryContribIdx = new Map<LocusId, number>();
+  const pushLocusContrib = (loc: LocusId, contrib: FieldContribution): void => {
+    if (!locusPrimaryContribIdx.has(loc)) {
+      locusPrimaryContribIdx.set(loc, contributions.length);
+    }
+    contributions.push(contrib);
+  };
 
-  const effField = (loc: LocusId): 0 | 1 | 2 =>
-    hasBuiltinFieldOverride(loc) ? 0 : countAlleles(genotype[loc]);
-  const bel =
-    !hasBuiltinFieldOverride('mojave') && !hasBuiltinFieldOverride('lesser') && isBlueEyedLeucistic(genotype);
-  const blackEl = !hasBuiltinFieldOverride('fire') && isBlackEyedLeucistic(genotype);
-  const ivory = !hasBuiltinFieldOverride('yellowbelly') && isIvory(genotype);
-  const eightBall = !hasBuiltinFieldOverride('blackpastel') && isEightBall(genotype);
+  // Always preserve each gene's native built-in field & param logic; Dev Gene Editor overrides
+  // patch ONLY the specific parameters/contributions the user explicitly modified on top of it
+  // so moving a single slider never resets or wipes the rest of the gene!
+  const effField = (loc: LocusId): 0 | 1 | 2 => countAlleles(genotype[loc]);
+  const bel = isBlueEyedLeucistic(genotype);
+  const blackEl = isBlackEyedLeucistic(genotype);
+  const ivory = isIvory(genotype);
+  const eightBall = isEightBall(genotype);
   const cobblestone = isCobblestone(genotype);
   const obsidianCobble = isObsidianCobblestone(genotype);
 
@@ -2166,7 +2337,10 @@ export function deriveSkinPhenotypeSpec(
   params.flankFlame = clamp(params.flankFlame + vFlame, 0.02, 0.55);
   params.localWidthVariation = clamp(params.localWidthVariation + vWidthVar, 0.25, 0.85);
   params.symmetry = clamp(params.symmetry + vSymmetry, 0.02, 0.55);
-  params.dorsalBias = -0.18; // Subtle Classic dorsal beading + tail stripe
+  params.seedMobility = clamp(0.18 + (seededFloat(polygenicSeed, 19) - 0.5) * 0.14, 0.06, 0.3);
+  params.cellConnectivity = clamp(0.16 + (seededFloat(polygenicSeed, 20) - 0.5) * 0.14, 0.05, 0.28);
+  params.dorsalBias = -0.18; // Legacy alias
+  params.dorsalBeading = 0.18; // Subtle Classic dorsal beading + tail stripe
   // Classic fallback Voronoi uses Selective Peak Inversion for emergent alien-head eyes
   params.peakInvertStrength = 1.0;
   params.peakInvertThreshold = 0.86;
@@ -2238,6 +2412,8 @@ export function deriveSkinPhenotypeSpec(
     params.crownNotch = 0.72;
     params.localWidthVariation = 0.72;
     params.regionalCoherence = 0.24;
+    params.seedMobility = Math.max(params.seedMobility, 0.48);
+    params.cellConnectivity = Math.max(params.cellConnectivity, 0.54);
     // Gentle organic coordinate warp melts alien-head edges into squiggly puzzle curves
     contributions.push({
       field: 'water_caustics',
@@ -2254,11 +2430,14 @@ export function deriveSkinPhenotypeSpec(
     params.eyeCount = 0;
     params.eyeStrength = 0;
     params.dorsalBias = Math.max(params.dorsalBias, 0.12);
+    params.dorsalRails = Math.max(params.dorsalRails, 0.22);
     params.widthContrast = 0.56;
     params.baseTaper = 0.78;
     params.crownNotch = 0.25;
     params.localWidthVariation = 0.82;
     params.regionalCoherence = 0.15;
+    params.seedMobility = Math.max(params.seedMobility, ghi === 2 ? 0.85 : 0.72);
+    params.cellConnectivity = Math.max(params.cellConnectivity, ghi === 2 ? 0.88 : 0.76);
     params.speckleAmount = Math.max(params.speckleAmount, 0.28);
     // Jagged coordinate distortion fragments dark saddles into erratic splatters
     contributions.push({
@@ -2289,6 +2468,8 @@ export function deriveSkinPhenotypeSpec(
     params.crownNotch = 0.14;
     params.localWidthVariation = 0.34;
     params.regionalCoherence = 0.62;
+    params.seedMobility *= 0.45;
+    params.cellConnectivity *= 0.35;
   }
   if (lesser === 1 && !bel) {
     // Heavily blushed puzzle pattern with wider, softer alien heads
@@ -2322,11 +2503,14 @@ export function deriveSkinPhenotypeSpec(
     params.flankFlame += 0.45;
     params.blush += 0.26;
     params.dorsalBias = Math.max(0, params.dorsalBias);
+    params.dorsalBeading = 0;
     params.widthContrast = enchi === 2 ? 0.1 : 0.16;
     params.baseTaper = enchi === 2 ? 0.1 : 0.22;
     params.crownNotch = enchi === 2 ? 0 : 0.08;
     params.localWidthVariation = enchi === 2 ? 0.22 : 0.3;
     params.regionalCoherence = 0.68;
+    params.seedMobility *= 0.45;
+    params.cellConnectivity *= 0.35;
     // Subtle transverse pigmentation modulation pulls combos toward clean banded rhythm
     contributions.push({
       field: 'transverse_waves',
@@ -2363,6 +2547,8 @@ export function deriveSkinPhenotypeSpec(
     params.peakInvertThreshold += 0.18;
     params.peakInvertStrength *= 0.15;
     params.dorsalBias = Math.max(params.dorsalBias, 0.38);
+    params.dorsalRails = Math.max(params.dorsalRails, 0.72);
+    params.dorsalBeading = 0;
     params.aspectRatio *= 1.48;
     params.warpStrength += 0.36;
     params.edgeSoftness = Math.max(0.028, params.edgeSoftness - 0.02);
@@ -2384,6 +2570,8 @@ export function deriveSkinPhenotypeSpec(
     // Large alien heads displaying keyholes + prominent dorsal stripe tendency
     params.coverage -= cypress === 2 ? 0.24 : 0.17;
     params.dorsalBias = Math.max(params.dorsalBias, 0.28);
+    params.dorsalRails = Math.max(params.dorsalRails, 0.52);
+    params.dorsalBeading = 0;
     params.aspectRatio *= cypress === 2 ? 1.75 : 1.5;
     params.warpStrength += 0.22;
     params.flankFlame += 0.3;
@@ -2417,6 +2605,9 @@ export function deriveSkinPhenotypeSpec(
   if (clown) {
     // Extremely clean, reduced flanks beneath a bold dorsal stripe
     params.dorsalBias = 0.88;
+    params.dorsalStripe = Math.max(params.dorsalStripe, 0.85);
+    params.flankClear = Math.max(params.flankClear, 0.82);
+    params.dorsalBeading = 0;
     params.coverage = clamp(params.coverage - 0.06, 0.28, 0.65);
     params.eyeCount = 0;
     params.eyeStrength = 0;
@@ -2451,6 +2642,8 @@ export function deriveSkinPhenotypeSpec(
     params.crownNotch = 0.66;
     params.localWidthVariation = 0.64;
     params.regionalCoherence = 0.28;
+    params.seedMobility = Math.max(params.seedMobility, 0.42);
+    params.cellConnectivity = Math.max(params.cellConnectivity, 0.46);
     contributions.push({
       field: 'water_caustics',
       operation: 'warp',
@@ -2469,6 +2662,8 @@ export function deriveSkinPhenotypeSpec(
     params.speckleAmount = Math.max(params.speckleAmount, leopard === 2 ? 0.26 : 0.16);
     params.localWidthVariation = 0.76;
     params.regionalCoherence = 0.2;
+    params.seedMobility = Math.max(params.seedMobility, leopard === 2 ? 0.68 : 0.52);
+    params.cellConnectivity = Math.max(params.cellConnectivity, leopard === 2 ? 0.58 : 0.44);
     contributions.push({
       field: 'shattered_mosaic',
       operation: 'union',
@@ -2517,6 +2712,9 @@ export function deriveSkinPhenotypeSpec(
     params.coverage = clamp(params.coverage - 0.1, 0.34, 0.56);
     params.aspectRatio = Math.min(params.aspectRatio, 0.74);
     params.dorsalBias = Math.max(params.dorsalBias, 0.58);
+    params.dorsalStripe = Math.max(params.dorsalStripe, 0.42);
+    params.flankClear = Math.max(params.flankClear, 0.45);
+    params.dorsalBeading = 0;
     params.flankFlame = Math.max(params.flankFlame, 0.92);
     params.blush += 0.32;
     params.eyeCount = 0;
@@ -2591,6 +2789,7 @@ export function deriveSkinPhenotypeSpec(
     params.aspectRatio = 0.55;
     params.warpStrength = 0.72;
     params.dorsalBias = -0.5;
+    params.dorsalBeading = Math.max(params.dorsalBeading, 0.5);
     params.symmetry = 0;
     params.widthContrast = 0.14;
     params.baseTaper = 0.3;
@@ -2758,14 +2957,6 @@ export function deriveSkinPhenotypeSpec(
     activeElementalCount++;
     const count = c as 1 | 2;
     const ov = getBuiltinGeneOverride(prof.locusId);
-    if (ov?.field1x) {
-      const fSpec = count === 2 && ov.field2x ? ov.field2x : ov.field1x;
-      const built = buildBuiltinFieldContribution(prof.locusId, fSpec, ov);
-      contributions.push(built.contribution);
-      if (built.customMapId) customMapId = built.customMapId;
-      applyBuiltinParamOverrides(params, fSpec.paramOverrides);
-      continue;
-    }
     const covDelta = count === 2 ? (prof.coverageDelta2x ?? prof.coverageDelta1x ?? 0) : (prof.coverageDelta1x ?? 0);
     params.coverage += covDelta;
     if (prof.edgeSoftness !== undefined) params.edgeSoftness = Math.min(params.edgeSoftness, prof.edgeSoftness);
@@ -2774,8 +2965,19 @@ export function deriveSkinPhenotypeSpec(
     if (prof.warpDelta) params.warpStrength += prof.warpDelta;
     if (prof.speckleAmount) params.speckleAmount = Math.max(params.speckleAmount, prof.speckleAmount);
     if (prof.scaleRelief !== undefined) params.scaleRelief = Math.min(params.scaleRelief, prof.scaleRelief);
+    const firstContribIdx = contributions.length;
     for (const contrib of prof.buildContributions(count)) {
       contributions.push(contrib);
+    }
+    if (ov?.field1x) {
+      const fSpec = count === 2 && ov.field2x ? ov.field2x : ov.field1x;
+      const built = buildBuiltinFieldContribution(prof.locusId, fSpec, ov);
+      if (firstContribIdx < contributions.length) {
+        contributions[firstContribIdx] = built.contribution;
+      } else {
+        contributions.push(built.contribution);
+      }
+      if (built.customMapId) customMapId = built.customMapId;
     }
   }
   // Clear Classic's default peak inversion on bespoke mineral textures unless an explicit peak-inverting gene (Mojave) is paired
@@ -2784,11 +2986,13 @@ export function deriveSkinPhenotypeSpec(
     params.dorsalBias = Math.max(params.dorsalBias, 0);
   }
 
-  if (milksnake >= 1 && !cobblestone) {
-    // Milk Band Base Heightmap Generator (`blend` replaces fallback Classic Voronoi cleanly!)
-    // + universal 3-Tone Split (`accentBandStrength`) so Mojave, Pastel, Axanthic, Albino, etc.
-    // transform the Milk Band heightmap directly with zero Classic Voronoi ghosting!
+  if (milksnake >= 1) {
+    // Milk Band Base Heightmap Generator (`blend` symmetrically combines with any other blended field,
+    // including Cobblestone & Elementals, and replaces fallback Classic Voronoi cleanly!)
+    // + universal 3-Tone Split (`accentBandStrength`) so Mojave, Pastel, Axanthic, Albino, Cobblestone, etc.
+    // transform the Milk Band heightmap directly!
     params.accentBandStrength = milksnake === 2 ? 1.0 : 0.92;
+    params.patternSplitThreshold = milksnake === 2 ? 0.62 : 0.66;
     params.coverage = clamp(params.coverage + 0.06, 0.52, 0.72);
     params.dorsalBias = Math.max(params.dorsalBias, 0);
     params.edgeSoftness = Math.min(params.edgeSoftness, 0.032);
@@ -2796,7 +3000,7 @@ export function deriveSkinPhenotypeSpec(
     if (mojave === 0) {
       params.peakInvertStrength = 0;
     }
-    contributions.push({
+    pushLocusContrib('milksnake', {
       field: 'transverse_waves',
       operation: 'blend',
       strength: milksnake === 2 ? 0.98 : 0.95,
@@ -2804,9 +3008,9 @@ export function deriveSkinPhenotypeSpec(
     });
   }
 
-  if (crossbar && !cobblestone) {
+  if (crossbar) {
     // Slices the cellular pattern into crisp cross-body bars via intersection
-    contributions.push({
+    pushLocusContrib('crossbar', {
       field: 'transverse_waves',
       operation: 'intersection',
       strength: 0.74,
@@ -2814,9 +3018,9 @@ export function deriveSkinPhenotypeSpec(
     });
   }
 
-  if (trackline && !cobblestone) {
+  if (trackline) {
     // Organically fuses dash-dot railway tracks over the spine
-    contributions.push({
+    pushLocusContrib('trackline', {
       field: 'longitudinal_waves',
       operation: 'smoothUnion',
       strength: 0.78,
@@ -2829,9 +3033,9 @@ export function deriveSkinPhenotypeSpec(
     });
   }
 
-  if (chevron >= 1 && !cobblestone) {
+  if (chevron >= 1) {
     // Modulates the cellular field into marching arrowhead chevrons
-    contributions.push({
+    pushLocusContrib('chevron', {
       field: 'angled_waves',
       operation: 'modulate',
       strength: chevron === 2 ? 0.88 : 0.76,
@@ -2840,9 +3044,9 @@ export function deriveSkinPhenotypeSpec(
     });
   }
 
-  if (bullring >= 1 && !cobblestone) {
+  if (bullring >= 1) {
     // Stamps bold concentric double-window rings via union
-    contributions.push({
+    pushLocusContrib('bullring', {
       field: 'radial_rings',
       operation: 'union',
       strength: bullring === 2 ? 0.86 : 0.76,
@@ -2851,9 +3055,9 @@ export function deriveSkinPhenotypeSpec(
     });
   }
 
-  if (saddler && !cobblestone) {
+  if (saddler) {
     // Smoothly fuses twin-dot medallion saddles onto the cellular field
-    contributions.push({
+    pushLocusContrib('saddler', {
       field: 'radial_rings',
       operation: 'smoothUnion',
       strength: 0.74,
@@ -2862,9 +3066,9 @@ export function deriveSkinPhenotypeSpec(
     });
   }
 
-  if (raindrop && !cobblestone) {
+  if (raindrop) {
     // Carves crisp light alternating teardrop beads out of dark dorsal pigment via subtraction
-    contributions.push({
+    pushLocusContrib('raindrop', {
       field: 'radial_teardrops',
       operation: 'subtract',
       strength: 0.72,
@@ -2872,7 +3076,19 @@ export function deriveSkinPhenotypeSpec(
     });
   }
 
-  // Apply Dev Gene Editor field overrides for non-elemental Core & Fun loci
+  // Apply Dev Gene Editor field overrides for non-elemental Core & Fun loci (contributions first;
+  // explicit paramOverrides are applied AFTER the polygenic post-nudge so slider values are 100% WYSIWYG!)
+  const deferredParamOverrides: Array<BuiltinGeneFieldOverride['paramOverrides']> = [];
+  for (const prof of ELEMENTAL_VISUAL_PROFILES) {
+    const c = countAlleles(genotype[prof.locusId]);
+    const def = LOCUS_DEFINITIONS[prof.locusId];
+    const isVisual = def.mode === 'recessive' ? c === 2 : c >= 1;
+    if (!isVisual) continue;
+    const ov = getBuiltinGeneOverride(prof.locusId);
+    if (!ov?.field1x) continue;
+    const fSpec = c === 2 && ov.field2x ? ov.field2x : ov.field1x;
+    if (fSpec.paramOverrides) deferredParamOverrides.push(fSpec.paramOverrides);
+  }
   for (const loc of LOCI_ORDER) {
     if (ELEMENTAL_LOCI_SET.has(loc)) continue;
     const ov = getBuiltinGeneOverride(loc);
@@ -2882,13 +3098,26 @@ export function deriveSkinPhenotypeSpec(
     const def = LOCUS_DEFINITIONS[loc];
     if (def.mode === 'recessive' && count < 2) continue;
     const fSpec = count === 2 && ov.field2x ? ov.field2x : ov.field1x;
-    // Skip redundant 'voronoi_network' blend when tweaking Core Voronoi parameters in place
+    // Skip redundant 'voronoi_network' blend when tweaking Core Voronoi parameters in place;
+    // otherwise replace this locus's existing primary contribution in-place (even if field changed)
+    // so editing a single slider never double-applies or drops built-in gene behavior!
     if (!(fSpec.field === 'voronoi_network' && fSpec.operation === 'blend')) {
       const built = buildBuiltinFieldContribution(loc, fSpec, ov);
-      contributions.push(built.contribution);
+      const trackedIdx = locusPrimaryContribIdx.get(loc);
+      const existingIdx =
+        trackedIdx !== undefined
+          ? trackedIdx
+          : contributions.findIndex(
+              (c) => c.field === built.contribution.field && c.operation === built.contribution.operation
+            );
+      if (existingIdx >= 0) {
+        contributions[existingIdx] = built.contribution;
+      } else {
+        contributions.push(built.contribution);
+      }
       if (built.customMapId) customMapId = built.customMapId;
     }
-    applyBuiltinParamOverrides(params, fSpec.paramOverrides);
+    if (fSpec.paramOverrides) deferredParamOverrides.push(fSpec.paramOverrides);
   }
 
   // Apply active visual Workshop / local Gene Pack scalar field contributions & custom UV textures
@@ -2994,20 +3223,34 @@ export function deriveSkinPhenotypeSpec(
     }
   }
 
+  // Apply explicit Dev Gene Editor paramOverrides LAST so every edited slider value is 100% WYSIWYG
+  // while all untouched parameters retain their exact native + polygenic values
+  for (const po of deferredParamOverrides) {
+    applyBuiltinParamOverrides(params, po);
+  }
+
   // Final divide-by-zero & NaN safety guards (intentionally uncapped so Dev Gene Editor / Gene Studio
   // users can push parameters past normal slider ranges freely without artificial ceiling clamps)
   const safeNum = (v: number, fallback: number) => (Number.isFinite(v) ? v : fallback);
   params.coverage = clamp(safeNum(params.coverage, 0.54), 0.01, 0.99);
   params.frequency = Math.max(0.05, safeNum(params.frequency, 1.0));
+  params.frequencyU = Math.max(0.05, safeNum(params.frequencyU, 1.0));
+  params.frequencyV = Math.max(0.05, safeNum(params.frequencyV, 1.0));
   params.aspectRatio = Math.max(0.05, safeNum(params.aspectRatio, 1.0));
   params.warpStrength = Math.max(0, safeNum(params.warpStrength, 0.24));
   params.dorsalBias = safeNum(params.dorsalBias, 0);
+  params.dorsalStripe = clamp(safeNum(params.dorsalStripe, 0), 0, 1);
+  params.flankClear = clamp(safeNum(params.flankClear, 0), 0, 1);
+  params.dorsalRails = clamp(safeNum(params.dorsalRails, 0), 0, 1);
+  params.dorsalBeading = clamp(safeNum(params.dorsalBeading, 0), 0, 1);
   params.symmetry = Math.max(0, safeNum(params.symmetry, 0.18));
   params.widthContrast = Math.max(0, safeNum(params.widthContrast, 0.34));
   params.baseTaper = Math.max(0, safeNum(params.baseTaper, 0.66));
   params.crownNotch = Math.max(0, safeNum(params.crownNotch, 0.58));
   params.localWidthVariation = Math.max(0, safeNum(params.localWidthVariation, 0.56));
   params.regionalCoherence = Math.max(0, safeNum(params.regionalCoherence, 0.42));
+  params.seedMobility = clamp(safeNum(params.seedMobility, 0.18), 0, 1);
+  params.cellConnectivity = clamp(safeNum(params.cellConnectivity, 0.16), 0, 1);
   params.eyeCount = clamp(safeNum(params.eyeCount, 2), 0, 2);
   params.eyeStrength = Math.max(0, safeNum(params.eyeStrength, 0.85));
   params.edgeSoftness = Math.max(0.002, safeNum(params.edgeSoftness, 0.065));
@@ -3016,7 +3259,11 @@ export function deriveSkinPhenotypeSpec(
   params.calicoRise = clamp(safeNum(params.calicoRise, 0), 0, 1);
   params.piebaldAmount = clamp(safeNum(params.piebaldAmount, 0), 0, 1);
   params.speckleAmount = Math.max(0, safeNum(params.speckleAmount, 0));
+  params.speckleSizeMin = clamp(safeNum(params.speckleSizeMin, 0.16), 0.02, 1.0);
+  params.speckleSizeMax = clamp(safeNum(params.speckleSizeMax, 0.38), 0.02, 1.0);
   params.accentBandStrength = Math.max(0, safeNum(params.accentBandStrength, 0));
+  params.patternSplitThreshold = clamp(safeNum(params.patternSplitThreshold, 1.0), 0, 1);
+  params.baseSplitThreshold = clamp(safeNum(params.baseSplitThreshold, 0.0), 0, 1);
   params.peakInvertThreshold = safeNum(params.peakInvertThreshold, 0.72);
   params.peakInvertFeather = Math.max(0.002, safeNum(params.peakInvertFeather, 0.07));
   params.peakInvertStrength = Math.max(0, safeNum(params.peakInvertStrength, 0));
@@ -3045,6 +3292,13 @@ export function resolveSkinSpecForPhenotype(phenotype: SnakePhenotype): SkinPhen
   if (phenotype.skinSpec) return phenotype.skinSpec;
   const params = createDefaultSkinFieldParams();
   const contributions: FieldContribution[] = [];
+  const locusPrimaryContribIdx = new Map<LocusId, number>();
+  const pushLocusContrib = (loc: LocusId, contrib: FieldContribution): void => {
+    if (!locusPrimaryContribIdx.has(loc)) {
+      locusPrimaryContribIdx.set(loc, contributions.length);
+    }
+    contributions.push(contrib);
+  };
   const { motif, weight, modifier } = phenotype.patternRule;
 
   if (weight === 'thin') params.coverage = 0.24;
@@ -3069,6 +3323,9 @@ export function resolveSkinSpecForPhenotype(phenotype: SnakePhenotype): SkinPhen
     params.aspectRatio = 1.5;
   } else if (motif === 'dorsal_stripe') {
     params.dorsalBias = 0.88;
+    params.dorsalStripe = Math.max(params.dorsalStripe, 0.85);
+    params.flankClear = Math.max(params.flankClear, 0.82);
+    params.dorsalBeading = 0;
     params.eyeCount = 0;
   } else if (motif === 'keyholes') {
     params.eyeCount = 1;

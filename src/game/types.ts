@@ -204,8 +204,12 @@ export interface SnakePalette {
   base: string;
   patternPrimary: string;
   patternSecondary: string;
-  /** Optional third pigment region color (e.g. Milk Band scarlet rings or Cobblestone granite accent) */
+  /** Optional third pigment region color (Pattern Split core, e.g. Milk Band scarlet rings) */
   accentColor?: string;
+  /** Optional fourth pigment region color (Base Split core inside light regions) */
+  baseAccentColor?: string;
+  /** Optional speckle color: named morph channel ('primary' | 'base' | 'secondary' | 'accent' | 'baseAccent' | 'outline') or custom '#RRGGBB' */
+  speckleColor?: string;
   belly: string;
   outline: string;
   eyeIris: string;
@@ -272,13 +276,25 @@ export interface SkinFieldParams {
   coverage: number;
   /** Longitudinal pattern frequency along spine u */
   frequency: number;
+  /** Independent horizontal (longitudinal u-axis) frequency multiplier (default 1.0) */
+  frequencyU: number;
+  /** Independent vertical (lateral v-axis) frequency multiplier (default 1.0) */
+  frequencyV: number;
   /** Aspect ratio (>1 elongates along spine, <1 compresses transversely) */
   aspectRatio: number;
   /** Multi-scale domain warp irregularity */
   warpStrength: number;
-  /** Longitudinal dorsal continuity (+1 strong spine stripe, 0 neutral, -1 split) */
+  /** Legacy combined dorsal continuity (+1 strong spine stripe, 0 neutral, -1 split) */
   dorsalBias: number;
-  /** Longitudinal region where dorsalBias is strongest ('all' | 'head' | 'central' | 'tail') */
+  /** Independent solid dorsal stripe along the spine (Clown / Sunset style, 0..1) */
+  dorsalStripe: number;
+  /** Independent lower-flank pattern clearing (Clown / reduced-flank style, 0..1) */
+  flankClear: number;
+  /** Independent twin dorsal pinstripes / rails with open centerline (Pinstripe / Cypress style, 0..1) */
+  dorsalRails: number;
+  /** Independent beaded dorsal centerline opening strengthening toward tail (Classic / Monsoon style, 0..1) */
+  dorsalBeading: number;
+  /** Longitudinal region where dorsal operators are strongest ('all' | 'head' | 'central' | 'tail') */
   dorsalBiasRegion?: DorsalBiasRegion;
   /** Bilateral alignment (0 = alternating wild-type, 1 = mirrored flanks) */
   symmetry: number;
@@ -292,6 +308,10 @@ export interface SkinFieldParams {
   localWidthVariation: number;
   /** Smooth regional width tendency shared across nearby cells along the body (0..1) */
   regionalCoherence: number;
+  /** Voronoi seed placement freedom across UV, cell weight/aspect variance, and relaxed bilateral alignment (0..1) */
+  seedMobility: number;
+  /** Deterministic Voronoi cell grouping probability allowing cross-dorsal & multi-cell merged regions via competing-group F2-F1 (0..1) */
+  cellConnectivity: number;
   /** Interior alien-head eye count (0 = none, 1 = keyhole, 2 = classic alien head) */
   eyeCount: number;
   /** Interior eye dot prominence 0..1 */
@@ -308,8 +328,16 @@ export interface SkinFieldParams {
   piebaldAmount: number;
   /** Banana / dark-speckle flecking intensity 0..1 */
   speckleAmount: number;
-  /** Multi-pigment third region strength (e.g. Milk Band tricolor rings) 0..1 */
+  /** Minimum isotropic circular speckle radius (cell units, default 0.16) */
+  speckleSizeMin: number;
+  /** Maximum isotropic circular speckle radius (cell units, default 0.38) */
+  speckleSizeMax: number;
+  /** Multi-pigment third region strength (Pattern Split, e.g. Milk Band tricolor rings) 0..1 */
   accentBandStrength: number;
+  /** Field elevation threshold (0..1) above which Pattern splits into 3rd color (accentColor); default 0.72 */
+  patternSplitThreshold: number;
+  /** Field elevation threshold (0..1) below which Base splits into 4th color (baseAccentColor); 0 = off */
+  baseSplitThreshold: number;
   /** Selective Peak Inversion: light-elevation threshold above which peaks invert into dark eyes (default 0.72) */
   peakInvertThreshold: number;
   /** Selective Peak Inversion: feathering width between original and inverted regions (default 0.07) */

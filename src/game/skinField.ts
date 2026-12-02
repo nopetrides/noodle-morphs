@@ -29,8 +29,14 @@ export interface EvaluatedSkinSample {
   primaryMask: number;
   /** Secondary interior blush / flank-flame mask in [0, 1] */
   secondaryMask: number;
-  /** Third pigment region mask (e.g. tricolor Milk Band crimson or granite paver tone) in [0, 1] */
+  /** Third pigment region mask (Pattern Split core, e.g. Milk Band crimson or Denim top-stitching) in [0, 1] */
   accentMask: number;
+  /** Fourth pigment region mask (Base Split core inside light regions) in [0, 1] */
+  baseAccentMask: number;
+  /** Independent speckle / freckle flecking mask (Banana freckles, granite specks, etc.) in [0, 1] */
+  speckleMask: number;
+  /** Per-paver tonal variation for Cobblestone cellular_pavers (0.5 neutral, independent of accentMask) */
+  stoneShade: number;
   /** Regional pigment suppression mask (Calico high-white flanks + Piebald patches) in [0, 1] */
   suppressionMask: number;
   /** Independent diamond scale relief height in [0, 1] */
@@ -175,6 +181,126 @@ interface VoronoiSkeletonSample {
  * - Adjusting `coverage` erodes/dilates this single continuous field across:
  *   GHI/Black Pastel -> Classic Normal -> Mojave -> Enchi -> Spider -> Pinstripe!
  */
+interface VoronoiGroupTable {
+  minCi: number;
+  countCi: number;
+  groupOf: Int32Array;
+  spansDorsal: Uint8Array;
+}
+
+const VORONOI_GROUP_CACHE = new Map<string, VoronoiGroupTable>();
+const VORONOI_GROUP_CACHE_LIMIT = 64;
+
+/**
+ * Deterministically pre-computes Voronoi cell groups (connected components of 1..3 cells)
+ * via Union-Find before sampling the field. Neighboring seeds in the same group share a groupId
+ * so competing-group F2 - F1 mathematically removes their internal boundary while preserving
+ * outer ridges and continuous interior elevation peaks for Selective Peak Inversion.
+ */
+function getVoronoiGroupTable(
+  seed: number,
+  cellConnectivity: number,
+  minCi: number,
+  maxCi: number
+): VoronoiGroupTable {
+  const conn = clamp(cellConnectivity, 0, 1);
+  const key = `${seed.toFixed(5)}|${conn.toFixed(4)}|${minCi}|${maxCi}`;
+  const cached = VORONOI_GROUP_CACHE.get(key);
+  if (cached) return cached;
+
+  const countCi = Math.max(1, maxCi - minCi + 1);
+  const total = countCi * 2;
+  const parent = new Int32Array(total);
+  const size = new Int32Array(total);
+  const sideMask = new Uint8Array(total);
+
+  for (let i = 0; i < total; i++) {
+    parent[i] = i;
+    size[i] = 1;
+    sideMask[i] = (i & 1) === 0 ? 1 : 2;
+  }
+
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let cur = x;
+    while (parent[cur] !== r) {
+      const nxt = parent[cur];
+      parent[cur] = r;
+      cur = nxt;
+    }
+    return r;
+  };
+
+  const maxGroupSize = conn > 0.6 ? 3 : 2;
+  const tryUnion = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra === rb) return;
+    if (size[ra] + size[rb] > maxGroupSize) return;
+    if (ra < rb) {
+      parent[rb] = ra;
+      size[ra] += size[rb];
+      sideMask[ra] |= sideMask[rb];
+    } else {
+      parent[ra] = rb;
+      size[rb] += size[ra];
+      sideMask[rb] |= sideMask[ra];
+    }
+  };
+
+  if (conn > 0.0001) {
+    const nodeIdx = (ci: number, sideIdx: number) => (ci - minCi) * 2 + sideIdx;
+    for (let ci = minCi; ci <= maxCi; ci++) {
+      // Spatially varying regional connectivity along the body so unmerged normal alien heads
+      // naturally coexist with cross-dorsal & multi-cell merged regions on the same snake
+      const regConn = fbm2D(ci * 0.28 + 3.1, 1.7, seed + 88.1, 2);
+      const localConn = clamp(conn * (0.35 + 1.15 * regConn), 0, 1);
+
+      // 1) Direct cross-dorsal bridge: (ci, left) <-> (ci, right)
+      if (hash2D(ci, 101, seed + 13.7) < localConn * 0.62) {
+        tryUnion(nodeIdx(ci, 0), nodeIdx(ci, 1));
+      }
+
+      if (ci < maxCi) {
+        // 2) Diagonal cross-dorsal bridge: (ci, left) <-> (ci+1, right) or (ci, right) <-> (ci+1, left)
+        const diagRollA = hash2D(ci, 107, seed + 29.3);
+        if (diagRollA < localConn * 0.42) {
+          tryUnion(nodeIdx(ci, 0), nodeIdx(ci + 1, 1));
+        }
+        const diagRollB = hash2DB(ci, 109, seed + 37.9);
+        if (diagRollB < localConn * 0.42) {
+          tryUnion(nodeIdx(ci, 1), nodeIdx(ci + 1, 0));
+        }
+
+        // 3) Longitudinal same-flank merge: (ci, side) <-> (ci+1, side)
+        if (hash2D(ci, 113, seed + 47.1) < localConn * 0.34) {
+          tryUnion(nodeIdx(ci, 0), nodeIdx(ci + 1, 0));
+        }
+        if (hash2D(ci, 127, seed + 53.3) < localConn * 0.34) {
+          tryUnion(nodeIdx(ci, 1), nodeIdx(ci + 1, 1));
+        }
+      }
+    }
+  }
+
+  const groupOf = new Int32Array(total);
+  const spansDorsal = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    const r = find(i);
+    groupOf[i] = r;
+    spansDorsal[i] = sideMask[r] === 3 ? 1 : 0;
+  }
+
+  const table: VoronoiGroupTable = { minCi, countCi, groupOf, spansDorsal };
+  if (VORONOI_GROUP_CACHE.size >= VORONOI_GROUP_CACHE_LIMIT) {
+    const oldest = VORONOI_GROUP_CACHE.keys().next().value;
+    if (oldest !== undefined) VORONOI_GROUP_CACHE.delete(oldest);
+  }
+  VORONOI_GROUP_CACHE.set(key, table);
+  return table;
+}
+
 function sampleBilateralVoronoiSkeleton(
   u: number,
   v: number,
@@ -188,15 +314,26 @@ function sampleBilateralVoronoiSkeleton(
   baseTaper = 0,
   crownNotch = 0,
   localWidthVariation = 0,
-  regionalCoherence = 0
+  regionalCoherence = 0,
+  seedMobility = 0,
+  cellConnectivity = 0,
+  frequencyU = 1,
+  frequencyV = 1
 ): VoronoiSkeletonSample {
-  // Longitudinal cell grid scale (around 10..12 alien heads along a classic ball python body)
-  const uScale = Math.max(3.5, 11.2 * frequency / Math.max(0.5, Math.sqrt(aspectRatio)));
+  const mobility = clamp(seedMobility, 0, 1);
+  const connectivity = clamp(cellConnectivity, 0, 1);
+  const effFreqU = Math.max(0.25, frequencyU);
+  const effFreqV = Math.max(0.25, frequencyV);
+  // Seed mobility relaxes bilateral symmetry alignment independently of cell grouping
+  const effSymmetry = clamp(symmetry * (1 - mobility * 0.65), 0, 1);
+
+  // Longitudinal & lateral cell grid scale (independent horizontal U and vertical V frequency!)
+  const uScale = Math.max(3.5, (11.2 * frequency * effFreqU) / Math.max(0.5, Math.sqrt(aspectRatio)));
   const ux = u * uScale;
-  const vScale = Math.max(0.55, Math.sqrt(aspectRatio));
+  const vScale = Math.max(0.45, Math.sqrt(aspectRatio) * effFreqV);
 
   // Organic lateral spine meander so the dark dorsal bridge weaves naturally rather than running ruler-straight
-  const spineWeave = (fbm2D(u * 5.8, 0.5, seed + 4.2, 2) - 0.5) * 0.26 * (1 - symmetry * 0.72);
+  const spineWeave = (fbm2D(u * 5.8, 0.5, seed + 4.2, 2) - 0.5) * 0.26 * (1 - effSymmetry * 0.72);
   const vy = (v + spineWeave) * vScale;
 
   // Bilateral flank centers sit at +/- 0.60 * vScale
@@ -204,30 +341,60 @@ function sampleBilateralVoronoiSkeleton(
   const baseCell = Math.floor(ux);
 
   const hasWidthMod = widthContrast > 0.0001 || localWidthVariation > 0.0001;
-  const dcRadius = hasWidthMod ? 2 : 1;
+  // Wider neighborhood when width modulation, seed mobility, or multi-cell grouping is active
+  // so competing-group F2 always finds the nearest external group accurately
+  const dcRadius = hasWidthMod || mobility > 0.05 || connectivity > 0.001 ? 2 : 1;
+
+  // Fetch pre-established deterministic Voronoi group table when cellConnectivity > 0
+  let groupTable: VoronoiGroupTable | null = null;
+  if (connectivity > 0.0001) {
+    const minCi = -4;
+    const maxCi = Math.max(Math.ceil(uScale) + 6, baseCell + dcRadius + 2);
+    groupTable = getVoronoiGroupTable(seed, connectivity, minCi, maxCi);
+  }
 
   let d1 = 1e9;
   let d2 = 1e9;
+  let nearestGroup = -1;
+  let nearestSpansDorsal = false;
   let nearestDu = 0;
   let nearestDv = 0;
   let nearestSide = 1;
   let nearestId = 0;
   let nearestCellWidth = 1;
 
-  // Check nearby longitudinal cells on both flanks (wider neighborhood when width modulation is active)
+  // Check nearby longitudinal cells on both flanks
   for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
     const side = sideIdx === 0 ? -1 : 1;
     // Symmetry 0 = classic alternating/staggered flanks; symmetry 1 = aligned flanks
-    const sidePhase = side > 0 ? (1 - symmetry) * 0.48 : 0;
+    const sidePhase = side > 0 ? (1 - effSymmetry) * 0.48 : 0;
 
     for (let dc = -dcRadius; dc <= dcRadius; dc++) {
       const ci = baseCell + dc;
       // Use mirrored jitter when symmetry approaches 1
-      const jitterKeyY = symmetry > 0.7 ? 1 : sideIdx + 1;
-      const jx = (hash2D(ci, jitterKeyY, seed) - 0.5) * 0.44 * (1 - symmetry * 0.45);
-      const jy = (hash2DB(ci, jitterKeyY, seed) - 0.5) * 0.24;
-      // Slight per-cell organic size variance so neighboring alien heads are never identical clones
-      const sizeScale = 0.88 + hash2D(ci + 19, jitterKeyY + 7, seed) * 0.26;
+      const jitterKeyY = effSymmetry > 0.7 ? 1 : sideIdx + 1;
+
+      // Spatially varying seed mobility along the snake
+      let localMob = 0;
+      if (mobility > 0.0001) {
+        const regM = fbm2D(ci * 0.28 + 1.9, 2.3, seed + 88.1, 2);
+        localMob = clamp(mobility * (0.4 + 1.15 * regM), 0, 1);
+      }
+
+      const jxSpan = 0.44 + localMob * 0.42;
+      const jySpan = 0.24 + localMob * 0.62;
+      const jx = (hash2D(ci, jitterKeyY, seed) - 0.5) * jxSpan * (1 - effSymmetry * 0.45);
+      const jy = (hash2DB(ci, jitterKeyY, seed) - 0.5) * jySpan;
+
+      // Per-cell organic weight/size variance (broadens with seedMobility)
+      const weightSpan = 0.26 + localMob * 0.44;
+      const sizeScale = (1 - weightSpan * 0.46) + hash2D(ci + 19, jitterKeyY + 7, seed) * weightSpan;
+
+      // Per-cell aspect ratio variation when seedMobility is active
+      const cellAspect =
+        localMob > 0.0001
+          ? 1 + (hash2DB(ci + 71, jitterKeyY + 19, seed) - 0.5) * 0.62 * localMob
+          : 1;
 
       let cellWidth = 1;
       if (hasWidthMod) {
@@ -258,32 +425,64 @@ function sampleBilateralVoronoiSkeleton(
         cellWidth = clamp(Math.exp(altTerm + seededTerm), 0.72, 1.72);
       }
 
+      // Cross-dorsal seed drift: lets selected cells migrate toward/across the dorsal midline (v = 0)
+      let dorsalCrossPull = 0;
+      if (localMob > 0.08) {
+        const crossRoll = hash2D(ci + 11, sideIdx + 41, seed + 17.3);
+        const pullGate = smoothstep(0.58 - localMob * 0.34, 0.92 - localMob * 0.14, crossRoll);
+        dorsalCrossPull = pullGate * localMob * 0.92 * flankY;
+      }
+
       const cx = ci + 0.5 + sidePhase + jx;
-      const cy = side * (flankY + jy * vScale);
+      const cy = side * (flankY - dorsalCrossPull + jy * vScale);
 
       const du = ux - cx;
-      const dv = (vy - cy) * 1.12;
+      const dv = (vy - cy) * 1.12 * cellAspect;
       const dist = Math.hypot(hasWidthMod ? du / cellWidth : du, dv) * sizeScale;
+      const cellId = ci * 3 + sideIdx;
 
+      // Resolve deterministic group ID for this candidate seed
+      let groupId = cellId;
+      let spansDorsal = false;
+      if (groupTable) {
+        const localCi = ci - groupTable.minCi;
+        if (localCi >= 0 && localCi < groupTable.countCi) {
+          const nIdx = localCi * 2 + sideIdx;
+          groupId = groupTable.groupOf[nIdx];
+          spansDorsal = groupTable.spansDorsal[nIdx] === 1;
+        }
+      }
+
+      // Exact single-pass Grouped Voronoi invariant:
+      // d1 = nearest seed overall (group = nearestGroup)
+      // d2 = nearest COMPETING seed with groupId !== nearestGroup!
       if (dist < d1) {
-        d2 = d1;
+        if (groupId !== nearestGroup) {
+          d2 = d1;
+        }
         d1 = dist;
+        nearestGroup = groupId;
+        nearestSpansDorsal = spansDorsal;
         nearestDu = du;
         nearestDv = vy - cy;
         nearestSide = side;
-        nearestId = ci * 3 + sideIdx;
+        nearestId = cellId;
         nearestCellWidth = cellWidth;
-      } else if (dist < d2) {
+      } else if (groupId !== nearestGroup && dist < d2) {
         d2 = dist;
       }
     }
   }
 
-  // Distance to Voronoi ridge separating adjacent alien heads (including across the spine)
+  // Exact competing-group Voronoi ridge distance: internal boundaries between grouped seeds
+  // mathematically vanish (edgeDist > 0 across their shared interior) while outer boundaries stay 0!
   const edgeDist = Math.max(0, d2 - d1);
 
-  // Softly bias dorsal spine slightly stronger than lower belly border so alien heads open toward flanks
-  const dorsalAnchor = Math.exp(-Math.pow((v + spineWeave) / 0.42, 2)) * 0.14;
+  // Soft dorsal constraint: automatically releases inside cross-dorsal merged groups so connected
+  // markings span cleanly across v = 0 without an artificial spine shadow, while unmerged normal
+  // alien heads along the same snake keep their classic dorsal anchor!
+  const crossRelease = nearestSpansDorsal ? smoothstep(0.03, 0.24, edgeDist) : 0;
+  const dorsalAnchor = Math.exp(-Math.pow((v + spineWeave) / 0.42, 2)) * 0.14 * (1 - crossRelease);
   // Open the very lower flank edge slightly so alien heads breathe toward the belly
   const bellyOpenBase = smoothstep(0.75, 1.0, Math.abs(v)) * 0.18;
   const bellyOpen = baseTaper > 0.0001 ? bellyOpenBase * (1 - baseTaper * 0.85) : bellyOpenBase;
@@ -425,7 +624,11 @@ export const SKIN_FIELD_PRIMITIVES: Record<SkinFieldPrimitiveId, SkinField> = {
         p?.baseTaper ?? 0,
         p?.crownNotch ?? 0,
         p?.localWidthVariation ?? 0,
-        p?.regionalCoherence ?? 0
+        p?.regionalCoherence ?? 0,
+        p?.seedMobility ?? 0,
+        p?.cellConnectivity ?? 0,
+        p?.frequencyU ?? 1,
+        p?.frequencyV ?? 1
       );
       return clamp(Math.max(res.networkValue, res.eyeValue * 0.88), 0, 1);
     },
@@ -928,9 +1131,15 @@ export function createDefaultSkinFieldParams(): SkinFieldParams {
   return {
     coverage: 0.54,
     frequency: 1.0,
+    frequencyU: 1.0,
+    frequencyV: 1.0,
     aspectRatio: 1.0,
     warpStrength: 0.24,
     dorsalBias: 0.0,
+    dorsalStripe: 0.0,
+    flankClear: 0.0,
+    dorsalRails: 0.0,
+    dorsalBeading: 0.0,
     dorsalBiasRegion: 'all',
     symmetry: 0.18,
     widthContrast: 0.34,
@@ -938,6 +1147,8 @@ export function createDefaultSkinFieldParams(): SkinFieldParams {
     crownNotch: 0.58,
     localWidthVariation: 0.56,
     regionalCoherence: 0.42,
+    seedMobility: 0.18,
+    cellConnectivity: 0.16,
     eyeCount: 0,
     eyeStrength: 0,
     edgeSoftness: 0.065,
@@ -946,7 +1157,11 @@ export function createDefaultSkinFieldParams(): SkinFieldParams {
     calicoRise: 0,
     piebaldAmount: 0,
     speckleAmount: 0,
+    speckleSizeMin: 0.16,
+    speckleSizeMax: 0.38,
     accentBandStrength: 0,
+    patternSplitThreshold: 1.0,
+    baseSplitThreshold: 0.0,
     peakInvertThreshold: 0.86,
     peakInvertFeather: 0.09,
     peakInvertStrength: 0,
@@ -1009,6 +1224,8 @@ function evaluatePatternField(u: number, v: number, spec: SkinPhenotypeSpec, see
   }
 
   // Stage 4: Evaluate base bilateral cellular skeleton + dorsal continuity + composable fields
+  const freqU = Math.max(0.25, params.frequencyU ?? 1);
+  const freqV = Math.max(0.25, params.frequencyV ?? 1);
   const baseSkel = sampleBilateralVoronoiSkeleton(
     wu,
     wv,
@@ -1022,7 +1239,11 @@ function evaluatePatternField(u: number, v: number, spec: SkinPhenotypeSpec, see
     params.baseTaper,
     params.crownNotch,
     params.localWidthVariation,
-    params.regionalCoherence
+    params.regionalCoherence,
+    params.seedMobility ?? 0,
+    params.cellConnectivity ?? 0,
+    freqU,
+    freqV
   );
 
   // Non-uniform organic thickness noise `a * N(u, v)` so thinning naturally breaks narrow connections!
@@ -1031,42 +1252,76 @@ function evaluatePatternField(u: number, v: number, spec: SkinPhenotypeSpec, see
     (0.14 + warpAmp * 0.24);
   let rawField = clamp(baseSkel.networkValue + erosionNoise, 0, 1);
 
-  // Dorsal spine continuity (Clown dorsal stripe, Pinstripe longitudinal dorsal channel, tail stripe)
-  // modulated by optional longitudinal region influence ('all' | 'head' | 'central' | 'tail')
+  // Independent, freely mixable dorsal spine operators (all modulated by dorsalBiasRegion):
+  // - dorsalStripe (0..1): Clown/Sunset solid dorsal stripe + flank clearing
+  // - dorsalRails (0..1): Pinstripe/Cypress twin longitudinal dorsal pinstripes + open lighter center
+  // - dorsalBeading (0..1): Classic/Monsoon rhythmic beaded dorsal centerline opening (stronger near tail)
+  // Falls back cleanly to legacy `dorsalBias` if an older saved override only set `dorsalBias`.
   const absV = Math.abs(wv);
   const dorsalRegW = sampleDorsalRegionWeight(u, params.dorsalBiasRegion);
-  const effDorsalBias = params.dorsalBias * dorsalRegW;
-  if (effDorsalBias > 0.01) {
-    if (effDorsalBias > 0.55) {
-      // Strong Clown-like crisp dorsal stripe + cleaner open sides
-      const stripeW = 0.24 + (effDorsalBias - 0.55) * 0.22;
-      const dorsalStripe = 1 - smoothstep(stripeW * 0.65, stripeW * 1.25, absV);
-      const flankClear = smoothstep(0.32, 0.72, absV) * (effDorsalBias - 0.45) * 0.72;
-      rawField = clamp(Math.max(rawField - flankClear, dorsalStripe * 0.94 + erosionNoise * 0.45), 0, 1);
-    } else {
-      // Pinstripe / Cypress: jaggy broken twin longitudinal dorsal pinstripes flanking a clean lighter center,
-      // with delicate lateral Voronoi ridges branching off into irregular flank dashes!
-      const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(1, effDorsalBias * 2.1);
-      const trackWobble = (fbm2D(u * 14 * LONGITUDINAL_DENSITY, wv * 2.2, seed + 11.4, 2) - 0.5) * 0.14;
-      const railDist = Math.abs(Math.abs(wv + trackWobble) - 0.25);
-      // Hairline width narrows as coverage drops (crisp Pinstripe vs slightly fuller Cypress)
-      const railHalfW = lerp(0.036, 0.075, clamp(params.coverage * 1.8, 0, 1));
-      const pinTrack = 1 - smoothstep(railHalfW * 0.45, railHalfW * 1.35, railDist);
-      // Natural irregular stutter breaks along the pinstripes (never ruler-straight rails)
-      const stutter = smoothstep(
-        0.24,
-        0.52,
-        fbm2D(u * 26 * LONGITUDINAL_DENSITY, wv > 0 ? 1.7 : 4.3, seed + 47.1, 2)
-      );
-      const railStrength = pinTrack * lerp(0.58, 0.97, stutter) * smoothstep(0.06, 0.25, effDorsalBias);
-      rawField = clamp(Math.max(rawField * (1 - centerOpen * 0.78), railStrength), 0, 1);
-    }
-  } else if (effDorsalBias < -0.01) {
+  const hasExplicitDorsal =
+    (params.dorsalStripe ?? 0) > 0.001 ||
+    (params.flankClear ?? 0) > 0.001 ||
+    (params.dorsalRails ?? 0) > 0.001 ||
+    (params.dorsalBeading ?? 0) > 0.001;
+  const legacyBias = !hasExplicitDorsal ? params.dorsalBias : 0;
+  const effStripe =
+    (hasExplicitDorsal
+      ? clamp(params.dorsalStripe ?? 0, 0, 1)
+      : legacyBias > 0.55
+        ? clamp((legacyBias - 0.55) / 0.4, 0, 1)
+        : 0) * dorsalRegW;
+  const effFlankClear =
+    (hasExplicitDorsal
+      ? clamp(params.flankClear ?? 0, 0, 1)
+      : legacyBias > 0.55
+        ? clamp((legacyBias - 0.55) / 0.4, 0, 1)
+        : 0) * dorsalRegW;
+  const effRails =
+    (hasExplicitDorsal
+      ? clamp(params.dorsalRails ?? 0, 0, 1)
+      : legacyBias > 0.01 && legacyBias <= 0.55
+        ? clamp(legacyBias / 0.55, 0, 1)
+        : 0) * dorsalRegW;
+  const effBeading =
+    (hasExplicitDorsal
+      ? clamp(params.dorsalBeading ?? 0, 0, 1)
+      : legacyBias < -0.01
+        ? clamp(-legacyBias, 0, 1)
+        : 0) * dorsalRegW;
+
+  if (effFlankClear > 0.01) {
+    // Independent lower-flank pattern clearing
+    const flankClearMask = smoothstep(0.32, 0.72, absV) * effFlankClear * 0.42;
+    rawField = clamp(rawField - flankClearMask, 0, 1);
+  }
+  if (effStripe > 0.01) {
+    // Independent solid dorsal stripe along spine
+    const stripeW = 0.20 + effStripe * 0.14;
+    const dorsalStripeMask = 1 - smoothstep(stripeW * 0.65, stripeW * 1.25, absV);
+    rawField = clamp(Math.max(rawField, dorsalStripeMask * (0.45 + effStripe * 0.50) + erosionNoise * 0.45), 0, 1);
+  }
+  if (effRails > 0.01) {
+    // Pinstripe / Cypress: jaggy broken twin longitudinal dorsal pinstripes flanking a clean lighter center
+    const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(1, effRails * 1.15);
+    const trackWobble = (fbm2D(u * 14 * LONGITUDINAL_DENSITY, wv * 2.2, seed + 11.4, 2) - 0.5) * 0.14;
+    const railDist = Math.abs(Math.abs(wv + trackWobble) - 0.25);
+    const railHalfW = lerp(0.036, 0.075, clamp(params.coverage * 1.8, 0, 1));
+    const pinTrack = 1 - smoothstep(railHalfW * 0.45, railHalfW * 1.35, railDist);
+    const stutter = smoothstep(
+      0.24,
+      0.52,
+      fbm2D(u * 26 * LONGITUDINAL_DENSITY, wv > 0 ? 1.7 : 4.3, seed + 47.1, 2)
+    );
+    const railStrength = pinTrack * lerp(0.58, 0.97, stutter) * smoothstep(0.05, 0.42, effRails);
+    rawField = clamp(Math.max(rawField * (1 - centerOpen * 0.78), railStrength), 0, 1);
+  }
+  if (effBeading > 0.01) {
     // Open / beaded dorsal center (classic wild-type beading transitioning to tail stripe)
     const centerBead = Math.cos(wu * Math.PI * 2 * 10 * effFreq + seed * 4) * 0.5 + 0.5;
     const centerStrip = 1 - smoothstep(0.05, 0.18, absV);
     const tailBoost = smoothstep(0.7, 0.86, u);
-    const openAmt = centerStrip * (-effDorsalBias) * lerp(centerBead * 0.65, 0.9, tailBoost);
+    const openAmt = centerStrip * effBeading * lerp(centerBead * 0.65, 0.9, tailBoost);
     rawField = clamp(rawField - openAmt, 0, 1);
   }
 
@@ -1099,19 +1354,37 @@ function evaluatePatternField(u: number, v: number, spec: SkinPhenotypeSpec, see
       // gently mirror blended fields across the dorsal midline.
       const symFold = clamp((params.symmetry - 0.38) * 0.78, 0, 0.55);
       const blendV = symFold > 0.01 ? lerp(wv, Math.abs(wv), symFold) : wv;
+      const primWu = wu;
+      const primBlendV = blendV * freqV;
       for (let i = 0; i < contributions.length; i++) {
         const c = contributions[i];
         if (c.operation !== 'blend') continue;
         const prim = SKIN_FIELD_PRIMITIVES[c.field];
         const secVal =
           c.field === 'custom_map'
-            ? sampleGrayscaleMap(customMapId, wu, blendV)
-            : prim.sample(wu, blendV, seed + i * 5.3, {
-                frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
-                aspectRatio: c.aspectRatio ?? params.aspectRatio,
-                phase: c.phase ?? 0,
-                ...(c.params ?? {}),
-              });
+            ? sampleGrayscaleMap(customMapId, primWu * freqU, primBlendV)
+            : c.field === 'voronoi_network'
+              ? prim.sample(wu, blendV, seed + i * 5.3, {
+                  frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
+                  aspectRatio: c.aspectRatio ?? params.aspectRatio,
+                  symmetry: params.symmetry,
+                  widthContrast: params.widthContrast,
+                  baseTaper: params.baseTaper,
+                  crownNotch: params.crownNotch,
+                  localWidthVariation: params.localWidthVariation,
+                  regionalCoherence: params.regionalCoherence,
+                  seedMobility: params.seedMobility,
+                  cellConnectivity: params.cellConnectivity,
+                  frequencyU: freqU,
+                  frequencyV: freqV,
+                  ...(c.params ?? {}),
+                })
+              : prim.sample(primWu, primBlendV, seed + i * 5.3, {
+                  frequency: (c.frequency ?? params.frequency) * freqU * LONGITUDINAL_DENSITY,
+                  aspectRatio: c.aspectRatio ?? params.aspectRatio,
+                  phase: c.phase ?? 0,
+                  ...(c.params ?? {}),
+                });
         const w = clamp(c.strength, 0, 1);
         blendSum += secVal * w;
         weightSum += w;
@@ -1126,36 +1399,56 @@ function evaluatePatternField(u: number, v: number, spec: SkinPhenotypeSpec, see
       continue;
     }
 
+    const primWv = wv * freqV;
     for (let i = 0; i < contributions.length; i++) {
       const c = contributions[i];
       if (c.operation !== targetOp) continue;
       const prim = SKIN_FIELD_PRIMITIVES[c.field];
       const secVal =
         c.field === 'custom_map'
-          ? sampleGrayscaleMap(customMapId, wu, wv)
-          : prim.sample(wu, wv, seed + i * 5.3, {
-              frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
-              aspectRatio: c.aspectRatio ?? params.aspectRatio,
-              phase: c.phase ?? 0,
-              ...(c.params ?? {}),
-            });
+          ? sampleGrayscaleMap(customMapId, wu * freqU, primWv)
+          : c.field === 'voronoi_network'
+            ? prim.sample(wu, wv, seed + i * 5.3, {
+                frequency: (c.frequency ?? params.frequency) * LONGITUDINAL_DENSITY,
+                aspectRatio: c.aspectRatio ?? params.aspectRatio,
+                symmetry: params.symmetry,
+                widthContrast: params.widthContrast,
+                baseTaper: params.baseTaper,
+                crownNotch: params.crownNotch,
+                localWidthVariation: params.localWidthVariation,
+                regionalCoherence: params.regionalCoherence,
+                seedMobility: params.seedMobility,
+                cellConnectivity: params.cellConnectivity,
+                frequencyU: freqU,
+                frequencyV: freqV,
+                ...(c.params ?? {}),
+              })
+            : prim.sample(wu, primWv, seed + i * 5.3, {
+                frequency: (c.frequency ?? params.frequency) * freqU * LONGITUDINAL_DENSITY,
+                aspectRatio: c.aspectRatio ?? params.aspectRatio,
+                phase: c.phase ?? 0,
+                ...(c.params ?? {}),
+              });
       rawField = combineFieldValues(rawField, secVal, c.operation, c.strength);
     }
   }
 
-  // Post-blend universal dorsal spine operator: ensures spine-dominant genes (Clown, Genetic Stripe,
-  // Pinstripe, Cypress, Sunset) still sculpt dorsal stripes & cleared flanks through any blended field!
-  if (hadBlend && effDorsalBias > 0.2) {
-    if (effDorsalBias > 0.55) {
-      const stripeW = 0.24 + (effDorsalBias - 0.55) * 0.22;
+  // Post-blend universal dorsal spine operators: allow Stripe, Rails, and Beading to mix freely
+  // through any blended field (Clown, Pinstripe, Cypress, Sunset, etc.)!
+  if (hadBlend) {
+    if (effFlankClear > 0.1) {
+      const flankClearMask = smoothstep(0.32, 0.72, absV) * effFlankClear * 0.36;
+      rawField = clamp(rawField * (1 - flankClearMask), 0, 1);
+    }
+    if (effStripe > 0.15) {
+      const stripeW = 0.20 + effStripe * 0.14;
       const dorsalCorridor = 1 - smoothstep(stripeW * 0.65, stripeW * 1.25, absV);
-      const flankClear = smoothstep(0.32, 0.72, absV) * (effDorsalBias - 0.45) * 0.62;
-      // Preserve blended texture detail inside the dorsal stripe while clearing lower flanks
-      rawField = clamp(rawField * (1 - flankClear) + dorsalCorridor * 0.34, 0, 1);
-    } else {
-      const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(0.6, effDorsalBias * 1.35);
+      rawField = clamp(rawField + dorsalCorridor * (0.18 + effStripe * 0.20), 0, 1);
+    }
+    if (effRails > 0.2) {
+      const centerOpen = (1 - smoothstep(0.05, 0.2, absV)) * Math.min(0.6, effRails * 0.72);
       const railDist = Math.abs(absV - 0.25);
-      const railBand = (1 - smoothstep(0.03, 0.095, railDist)) * smoothstep(0.18, 0.42, effDorsalBias);
+      const railBand = (1 - smoothstep(0.03, 0.095, railDist)) * smoothstep(0.25, 0.72, effRails);
       rawField = clamp(rawField * (1 - centerOpen * 0.55) + railBand * 0.28, 0, 1);
     }
   }
@@ -1220,15 +1513,30 @@ function resolveSkinPoint(
 
   const hasDenimTwill = contributions.some((c) => c.field === 'denim_twill');
 
-  // Universal 3-Tone Split (e.g. Milk Band tricolor rings): splits rawField itself into
-  // Zone 0 (Base) -> Zone 1 (Primary Dark Border Ring) -> Zone 2 (Accent Core)
-  if (params.accentBandStrength > 0.05 && !hasCobblestone && !hasDenimTwill) {
-    const accentThreshold = clamp(threshold + 0.24, 0.42, 0.84);
-    const accentSoft = Math.max(0.025, softness * 0.9);
-    const accentCore = smoothstep(accentThreshold - accentSoft, accentThreshold + accentSoft, rawField);
-    const borderRing = primaryMask * (1 - accentCore * 0.92);
-    accentMask = Math.max(accentMask, accentCore * params.accentBandStrength);
+  // Universal 4-Color Field Splitting:
+  // 1) Pattern Split (3rd Color / accentColor): any region with rawField >= patternSplitThreshold
+  //    cleanly becomes the 3rd color (1.0 = off; also honors legacy accentBandStrength for Milk Band!)
+  const patThresh = params.patternSplitThreshold ?? 1.0;
+  const hasExplicitPatSplit = patThresh < 0.995;
+  if (!hasDenimTwill && (hasExplicitPatSplit || params.accentBandStrength > 0.05)) {
+    const accentThreshold = hasExplicitPatSplit
+      ? clamp(patThresh, 0.02, 0.99)
+      : clamp(threshold + 0.24, 0.42, 0.84);
+    const accentSoft = Math.max(0.02, softness * 0.9);
+    const accentCore = smoothstep(accentThreshold - accentSoft, accentThreshold + accentSoft, field.rawField);
+    const splitWeight = hasExplicitPatSplit ? 1.0 : clamp(params.accentBandStrength, 0, 1);
+    const borderRing = primaryMask * (1 - accentCore * splitWeight * 0.95);
+    accentMask = Math.max(accentMask, accentCore * splitWeight);
     primaryMask = clamp(borderRing, 0, 1);
+  }
+
+  // 2) Base Split (4th Color / baseAccentColor): any region with rawField <= baseSplitThreshold
+  //    (deepest interior of light base regions) cleanly becomes the 4th color (0.0 = off!)
+  let baseAccentMask = 0;
+  const baseThresh = params.baseSplitThreshold ?? 0.0;
+  if (baseThresh > 0.005) {
+    const baseSoft = Math.max(0.02, softness * 0.9);
+    baseAccentMask = 1 - smoothstep(baseThresh - baseSoft, baseThresh + baseSoft, field.rawField);
   }
 
   // Universal Interior Color Bleeding / Feathering (Yellow Belly):
@@ -1274,12 +1582,13 @@ function resolveSkinPoint(
     }
   }
 
-  // For Cobblestone, assign distinct per-paver stone shade index into accentMask + crisp mortar in primaryMask
+  // For Cobblestone, assign distinct per-paver stone shade into its own channel (never hijacks accentMask!)
+  let stoneShade = 0.5;
   if (hasCobblestone) {
     const uFreq = effFreq * 16;
     const row = Math.floor((wv * 0.5 + 0.5) * 3.0);
     const col = Math.floor(wu * uFreq + (row % 2) * 0.5);
-    accentMask = hash2D(col, row, seed + 41.2);
+    stoneShade = hash2D(col, row, seed + 41.2);
   }
 
   // For Denim Twill (The Jean Pool mascot), overlay crisp golden-copper jeans top-stitching seams
@@ -1294,11 +1603,37 @@ function resolveSkinPoint(
     accentMask = Math.max(accentMask, stitch * params.accentBandStrength);
   }
 
-  // Banana / speckle flecking
+  // Banana / speckle flecking (isotropic circular freckles in body-surface UV space:
+  // unaffected by pattern frequency/frequencyU/frequencyV so speckles stay round, while still
+  // warping naturally with the snake's UV mesh as it bends and slithers!)
+  let speckleMask = 0;
   if (params.speckleAmount > 0.02) {
-    const sp = valueNoise2D(u * anatomy.speckleFrequencyU, v * 16, seed + 61.3);
-    const fleck = smoothstep(0.86 - params.speckleAmount * 0.14, 0.93, sp) * params.speckleAmount;
-    primaryMask = clamp(Math.max(primaryMask, fleck * 0.82), 0, 1);
+    const cellsAcrossW = 13.0;
+    const su = u * (cellsAcrossW * anatomy.config.lengthToWidthRatio);
+    const sv = (v * 0.5 + 0.5) * cellsAcrossW;
+    const iu = Math.floor(su);
+    const iv = Math.floor(sv);
+    const prob = clamp(params.speckleAmount * 0.52, 0.02, 0.62);
+    const rawMin = params.speckleSizeMin ?? 0.16;
+    const rawMax = params.speckleSizeMax ?? 0.38;
+    const minR = Math.max(0.02, Math.min(rawMin, rawMax));
+    const maxR = Math.max(minR, Math.max(rawMin, rawMax));
+    let maxDot = 0;
+    for (let dv = -1; dv <= 1; dv++) {
+      for (let du = -1; du <= 1; du++) {
+        const cu = iu + du;
+        const cv = iv + dv;
+        const present = hash2D(cu, cv, seed + 61.3);
+        if (present > prob) continue;
+        const jx = 0.18 + hash2DB(cu + 11, cv + 7, seed + 61.3) * 0.64;
+        const jy = 0.18 + hash2D(cu + 23, cv + 19, seed + 97.1) * 0.64;
+        const dist = Math.hypot(su - (cu + jx), sv - (cv + jy));
+        const rad = minR + hash2DB(cu + 37, cv + 29, seed + 41.7) * (maxR - minR);
+        const dot = 1 - smoothstep(rad * 0.55, rad, dist);
+        if (dot > maxDot) maxDot = dot;
+      }
+    }
+    speckleMask = clamp(maxDot * (0.72 + params.speckleAmount * 0.28), 0, 1);
   }
 
   // Secondary interior blush & rising lower-flank flaming
@@ -1404,6 +1739,9 @@ function resolveSkinPoint(
     primaryMask,
     secondaryMask,
     accentMask,
+    baseAccentMask,
+    speckleMask,
+    stoneShade,
     suppressionMask,
     scaleHeight,
     scaleShade,
@@ -1500,6 +1838,18 @@ export function synthesizeSkinBuffer(
   const cSec = parseHexColor(palette.patternSecondary);
   const cHead = parseHexColor(palette.headBlush);
   const cAccent = parseHexColor(palette.accentColor ?? '#C6382B');
+  const cBaseAccent = parseHexColor(palette.baseAccentColor ?? palette.patternSecondary);
+  const cOutline = parseHexColor(palette.outline);
+  const cSpeckle = (() => {
+    const sc = palette.speckleColor;
+    if (!sc || sc === 'primary') return cPrim;
+    if (sc === 'base') return cBase;
+    if (sc === 'secondary') return cSec;
+    if (sc === 'accent') return cAccent;
+    if (sc === 'baseAccent') return cBaseAccent;
+    if (sc === 'outline') return cOutline;
+    return parseHexColor(sc);
+  })();
   const cWhite: RGB = palette.isInverted
     ? { r: 10, g: 12, b: 16 }
     : { r: 251, g: 249, b: 244 };
@@ -1547,7 +1897,12 @@ export function synthesizeSkinBuffer(
         let r = Math.round(lerp(236, 26, sample.primaryMask));
         let g = Math.round(lerp(226, 24, sample.primaryMask));
         let b = Math.round(lerp(206, 28, sample.primaryMask));
-        if (sample.accentMask > 0.05 && !hasCobblestone) {
+        if (sample.baseAccentMask > 0.05) {
+          r = Math.round(lerp(r, 56, sample.baseAccentMask));
+          g = Math.round(lerp(g, 182, sample.baseAccentMask));
+          b = Math.round(lerp(b, 200, sample.baseAccentMask));
+        }
+        if (sample.accentMask > 0.05) {
           r = Math.round(lerp(r, 224, sample.accentMask));
           g = Math.round(lerp(g, 68, sample.accentMask));
           b = Math.round(lerp(b, 58, sample.accentMask));
@@ -1582,8 +1937,11 @@ export function synthesizeSkinBuffer(
         // Pure porcelain / ivory leucistic coat with ultra-subtle pearlescent blush
         col = mixRgb(cBase, cHead, sample.secondaryMask * 0.18);
       } else {
-        // 1) Base coat (with emergent dual-pigment "mixed paint" mottling when opposing hues combine)
+        // 1) Base coat (with Base Split 4th color & emergent dual-pigment "mixed paint" mottling)
         let localBase = cBase;
+        if (sample.baseAccentMask > 0.01) {
+          localBase = mixRgb(localBase, cBaseAccent, sample.baseAccentMask * bodyFade);
+        }
         if (hasMottle) {
           const mWarpU = (fbm2D(u * 3.8, v * 1.6, seed + 71.1, 2) - 0.5) * 0.24;
           const mWarpV = (fbm2D(u * 4.4, v * 2.1, seed + 83.7, 2) - 0.5) * 0.32;
@@ -1595,21 +1953,25 @@ export function synthesizeSkinBuffer(
         }
         // Subtle per-paver stone shading when Cobblestone is active (never paves over other genes!)
         if (hasCobblestone) {
-          const stoneShade = (sample.accentMask - 0.5) * 0.42;
-          if (stoneShade > 0) {
-            localBase = mixRgb(localBase, cSec, stoneShade);
+          const stoneDelta = (sample.stoneShade - 0.5) * 0.42;
+          if (stoneDelta > 0) {
+            localBase = mixRgb(localBase, cSec, stoneDelta);
           } else {
-            localBase = mixRgb(localBase, cHead, -stoneShade);
+            localBase = mixRgb(localBase, cHead, -stoneDelta);
           }
         }
         // Secondary blushing / lower-flank flaming
         col = mixRgb(localBase, cSec, sample.secondaryMask * (hasCobblestone ? 0.32 : 0.68));
-        // 2) Third pigment region (e.g. Milk Band vivid scarlet rings)
-        if (!hasCobblestone && sample.accentMask > 0.01) {
+        // 2) Third pigment region (e.g. Milk Band vivid scarlet rings, works on ALL patterns including Cobblestone!)
+        if (sample.accentMask > 0.01) {
           col = mixRgb(col, cAccent, sample.accentMask * bodyFade);
         }
         // 3) Primary dark pattern mask (carries mortar, facets, veins, stripes, rings, etc.)
         col = mixRgb(col, cPrim, sample.primaryMask * bodyFade);
+        // 3a) Independent speckle / freckle flecking (e.g. dark near-black Banana freckles or custom speckle color)
+        if (sample.speckleMask > 0.01) {
+          col = mixRgb(col, cSpeckle, sample.speckleMask * bodyFade);
+        }
         // 3b) Crisp crystalline facet specular edge glints when crystal_facets is active
         if (hasCrystals && sample.rawField > 0.78) {
           const glint = smoothstep(0.78, 0.95, sample.rawField) * 0.52 * bodyFade;

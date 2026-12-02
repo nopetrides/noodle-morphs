@@ -330,3 +330,44 @@ export function applyAlbinoDcu(
   dcu.leuco = clamp(dcu.leuco + 0.12, 0, 1);
   return dcuToHex(dcu);
 }
+
+export interface ChromatophoreFilterSpec {
+  /** Multiplier on Melanophores (1 = unchanged, 0 = Albino, <1 = Hypo, >1 = Melanistic) */
+  melaninScale?: number;
+  /** Multiplier on Xanthophores (1 = unchanged, ~0.16 = Axanthic, >1 = boosted yellow) */
+  xanthoScale?: number;
+  /** Multiplier on Erythrophores (1 = unchanged, ~0.18 = Axanthic, >1 = boosted red/orange) */
+  erythroScale?: number;
+  /** Multiplier on Iridophores (1 = unchanged, >1 = boosted structural blue/cyan/violet) */
+  iridoScale?: number;
+  /** Additive lift on Leucophore white floor (0 = unchanged, >0 = pastel/brightened) */
+  leucoLift?: number;
+}
+
+/**
+ * Applies arbitrary user-tuned Dermal Chromatophore Unit (DCU) levers from the Dev Gene Editor.
+ * Strips yellow off green cleanly into exposed structural blue when xanthoScale < 1!
+ */
+export function applyCustomDcuFilter(hex: string, filter: ChromatophoreFilterSpec): string {
+  const dcu = hexToDcu(hex);
+  const melScale = filter.melaninScale ?? 1;
+  const xanScale = filter.xanthoScale ?? 1;
+  const eryScale = filter.erythroScale ?? 1;
+  const iriScale = filter.iridoScale ?? 1;
+  const leucoLift = filter.leucoLift ?? 0;
+
+  const strippedGreenXan = dcu.greenXan * Math.max(0, 1 - xanScale);
+  const strippedWarm =
+    dcu.warmXan * Math.max(0, 1 - xanScale) + dcu.erythro * Math.max(0, 1 - eryScale);
+
+  dcu.melanin = clamp(dcu.melanin * Math.max(0, melScale), 0, 1);
+  dcu.warmXan = clamp(dcu.warmXan * Math.max(0, xanScale), 0, 1);
+  dcu.greenXan = clamp(dcu.greenXan * Math.max(0, xanScale), 0, 1);
+  dcu.erythro = clamp(dcu.erythro * Math.max(0, eryScale), 0, 1);
+  dcu.iridoBlue = clamp(dcu.iridoBlue * Math.max(0, iriScale), 0, 1);
+  dcu.iridoCyan = clamp(dcu.iridoCyan * Math.max(0, iriScale), 0, 1);
+  dcu.exposedIrido = clamp((dcu.exposedIrido + strippedGreenXan) * Math.max(0, iriScale), 0, 1);
+  dcu.leuco = clamp(dcu.leuco + strippedWarm * 0.42 + leucoLift, 0, 1);
+
+  return dcuToHex(dcu);
+}

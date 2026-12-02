@@ -32,6 +32,7 @@ import {
   createWildTypeGenotype,
   evaluatePhenotype,
   getBaseLocusDefinition,
+  getBuiltinDefaultDcuFilter,
   LOCI_ORDER,
   LOCUS_DEFINITIONS,
   makeGenotype,
@@ -165,7 +166,7 @@ function extractPaletteBaseline(
   const def = LOCUS_DEFINITIONS[locusId];
   const pair: [0 | 1, 0 | 1] =
     def.mode === 'recessive' || copyCount === 2 ? [1, 1] : [1, 0];
-  const pheno = evaluatePhenotype(makeGenotype({ [locusId]: pair }), 0.5);
+  const pheno = evaluatePhenotype(makeGenotype({ [locusId]: pair }), 0.42);
   const p = pheno.palette;
   const el = ELEMENTAL_PROFILE_BY_ID.get(locusId);
   return {
@@ -173,6 +174,8 @@ function extractPaletteBaseline(
     patternPrimary: p.patternPrimary,
     patternSecondary: p.patternSecondary,
     ...(p.accentColor ? { accentColor: p.accentColor } : {}),
+    ...(p.baseAccentColor ? { baseAccentColor: p.baseAccentColor } : {}),
+    ...(p.speckleColor ? { speckleColor: p.speckleColor } : {}),
     belly: p.belly,
     outline: p.outline,
     eyeIris: p.eyeIris,
@@ -192,7 +195,7 @@ function extractFieldBaseline(
   const def = LOCUS_DEFINITIONS[locusId];
   const pair: [0 | 1, 0 | 1] =
     def.mode === 'recessive' || copyCount === 2 ? [1, 1] : [1, 0];
-  const pheno = evaluatePhenotype(makeGenotype({ [locusId]: pair }), 0.5);
+  const pheno = evaluatePhenotype(makeGenotype({ [locusId]: pair }), 0.42);
   const spec = resolveSkinSpecForPhenotype(pheno);
   const firstContrib = spec.contributions[0];
   return {
@@ -209,9 +212,15 @@ function extractFieldBaseline(
       blush: Number(spec.params.blush.toFixed(2)),
       flankFlame: Number(spec.params.flankFlame.toFixed(2)),
       speckleAmount: Number(spec.params.speckleAmount.toFixed(2)),
+      speckleSizeMin: Number((spec.params.speckleSizeMin ?? 0.16).toFixed(2)),
+      speckleSizeMax: Number((spec.params.speckleSizeMax ?? 0.38).toFixed(2)),
       scaleRelief: Number(spec.params.scaleRelief.toFixed(2)),
       edgeSoftness: Number(spec.params.edgeSoftness.toFixed(3)),
       dorsalBias: Number(spec.params.dorsalBias.toFixed(2)),
+      dorsalStripe: Number((spec.params.dorsalStripe ?? 0).toFixed(2)),
+      flankClear: Number((spec.params.flankClear ?? 0).toFixed(2)),
+      dorsalRails: Number((spec.params.dorsalRails ?? 0).toFixed(2)),
+      dorsalBeading: Number((spec.params.dorsalBeading ?? 0).toFixed(2)),
       dorsalBiasRegion: spec.params.dorsalBiasRegion ?? 'all',
       symmetry: Number(spec.params.symmetry.toFixed(2)),
       widthContrast: Number(spec.params.widthContrast.toFixed(2)),
@@ -219,9 +228,15 @@ function extractFieldBaseline(
       crownNotch: Number(spec.params.crownNotch.toFixed(2)),
       localWidthVariation: Number(spec.params.localWidthVariation.toFixed(2)),
       regionalCoherence: Number(spec.params.regionalCoherence.toFixed(2)),
+      seedMobility: Number((spec.params.seedMobility ?? 0.18).toFixed(2)),
+      cellConnectivity: Number((spec.params.cellConnectivity ?? 0.16).toFixed(2)),
+      frequencyU: Number((spec.params.frequencyU ?? 1).toFixed(2)),
+      frequencyV: Number((spec.params.frequencyV ?? 1).toFixed(2)),
       eyeCount: spec.params.eyeCount,
       eyeStrength: Number(spec.params.eyeStrength.toFixed(2)),
       accentBandStrength: Number(spec.params.accentBandStrength.toFixed(2)),
+      patternSplitThreshold: Number((spec.params.patternSplitThreshold ?? 1.0).toFixed(2)),
+      baseSplitThreshold: Number((spec.params.baseSplitThreshold ?? 0.0).toFixed(2)),
       peakInvertThreshold: Number(spec.params.peakInvertThreshold.toFixed(2)),
       peakInvertFeather: Number(spec.params.peakInvertFeather.toFixed(3)),
       peakInvertStrength: Number(spec.params.peakInvertStrength.toFixed(2)),
@@ -378,23 +393,43 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
     [selectedLocus, previewRevision]
   );
 
-  // Current effective palette & field values shown in controls
-  const effectivePal1x = useMemo(
-    () => activeOverride?.palette1x ?? extractPaletteBaseline(selectedLocus, 1),
-    [activeOverride?.palette1x, selectedLocus, previewRevision]
-  );
-  const effectivePal2x = useMemo(
-    () => activeOverride?.palette2x ?? extractPaletteBaseline(selectedLocus, 2),
-    [activeOverride?.palette2x, selectedLocus, previewRevision]
-  );
-  const effectiveField1x = useMemo(
-    () => activeOverride?.field1x ?? extractFieldBaseline(selectedLocus, 1),
-    [activeOverride?.field1x, selectedLocus, previewRevision]
-  );
-  const effectiveField2x = useMemo(
-    () => activeOverride?.field2x ?? extractFieldBaseline(selectedLocus, 2),
-    [activeOverride?.field2x, selectedLocus, previewRevision]
-  );
+  // Current effective palette & field values shown in controls (always merge sparse overrides over live baseline)
+  const effectivePal1x = useMemo(() => {
+    const base = extractPaletteBaseline(selectedLocus, 1);
+    const ov = activeOverride?.palette1x;
+    return ov ? { ...base, ...ov } : base;
+  }, [activeOverride?.palette1x, selectedLocus, previewRevision]);
+  const effectivePal2x = useMemo(() => {
+    const base = extractPaletteBaseline(selectedLocus, 2);
+    const ov = activeOverride?.palette2x;
+    return ov ? { ...base, ...ov } : base;
+  }, [activeOverride?.palette2x, selectedLocus, previewRevision]);
+  const effectiveField1x = useMemo(() => {
+    const base = extractFieldBaseline(selectedLocus, 1);
+    const ov = activeOverride?.field1x;
+    if (!ov) return base;
+    return {
+      ...base,
+      ...ov,
+      paramOverrides: {
+        ...(base.paramOverrides ?? {}),
+        ...(ov.paramOverrides ?? {}),
+      },
+    };
+  }, [activeOverride?.field1x, selectedLocus, previewRevision]);
+  const effectiveField2x = useMemo(() => {
+    const base = extractFieldBaseline(selectedLocus, 2);
+    const ov = activeOverride?.field2x;
+    if (!ov) return base;
+    return {
+      ...base,
+      ...ov,
+      paramOverrides: {
+        ...(base.paramOverrides ?? {}),
+        ...(ov.paramOverrides ?? {}),
+      },
+    };
+  }, [activeOverride?.field2x, selectedLocus, previewRevision]);
 
   const mutateSelectedOverride = (updater: (prev: BuiltinGeneOverride) => BuiltinGeneOverride) => {
     setStatusMessage(null);
@@ -441,30 +476,43 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
     patch: Partial<BuiltinGenePaletteOverride>
   ) => {
     mutateSelectedOverride((cur) => {
-      const basePal1 = cur.palette1x ?? extractPaletteBaseline(selectedLocus, 1);
-      const basePal2 =
-        cur.palette2x ??
-        (activeDef.mode === 'codominant' ? extractPaletteBaseline(selectedLocus, 2) : undefined);
+      // Sparse palette overrides: only persist the exact color/DCU key(s) the user edited
+      // so changing a single swatch (e.g. Outline) or DCU slider never shifts untouched colors!
       if (slot === 'palette1x') {
-        const next1 = { ...basePal1, ...patch };
+        const next1: BuiltinGenePaletteOverride = { ...(cur.palette1x ?? {}), ...patch };
+        if (patch.dcuFilter === undefined && 'dcuFilter' in patch) {
+          delete next1.dcuFilter;
+        }
+        const propagateTo2x =
+          activeDef.mode === 'codominant' &&
+          (patch.bodyOpacity !== undefined ||
+            patch.accentColor !== undefined ||
+            patch.baseAccentColor !== undefined ||
+            patch.speckleColor !== undefined);
+        const next2 = propagateTo2x
+          ? {
+              ...(cur.palette2x ?? {}),
+              ...(patch.bodyOpacity !== undefined ? { bodyOpacity: patch.bodyOpacity } : {}),
+              ...(patch.accentColor !== undefined ? { accentColor: patch.accentColor } : {}),
+              ...(patch.baseAccentColor !== undefined
+                ? { baseAccentColor: patch.baseAccentColor }
+                : {}),
+              ...(patch.speckleColor !== undefined ? { speckleColor: patch.speckleColor } : {}),
+            }
+          : cur.palette2x;
         return {
           ...cur,
-          palette1x: next1,
-          ...(activeDef.mode === 'codominant'
-            ? {
-                palette2x:
-                  patch.bodyOpacity !== undefined && basePal2
-                    ? { ...basePal2, bodyOpacity: patch.bodyOpacity }
-                    : basePal2,
-              }
-            : {}),
+          palette1x: Object.keys(next1).length > 0 ? next1 : undefined,
+          ...(next2 && Object.keys(next2).length > 0 ? { palette2x: next2 } : {}),
         };
       }
-      const next2 = { ...(basePal2 ?? basePal1), ...patch };
+      const next2: BuiltinGenePaletteOverride = { ...(cur.palette2x ?? {}), ...patch };
+      if (patch.dcuFilter === undefined && 'dcuFilter' in patch) {
+        delete next2.dcuFilter;
+      }
       return {
         ...cur,
-        palette1x: basePal1,
-        palette2x: next2,
+        palette2x: Object.keys(next2).length > 0 ? next2 : undefined,
       };
     });
   };
@@ -475,10 +523,23 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
     paramPatch?: Partial<SkinFieldParams>
   ) => {
     mutateSelectedOverride((cur) => {
-      const baseF1 = cur.field1x ?? extractFieldBaseline(selectedLocus, 1);
+      // Seed structural field metadata from baseline without snapshotting untouched paramOverrides
+      // so moving a single slider only overrides that exact parameter and leaves all others intact!
+      const seedFieldMeta = (copyCount: 1 | 2): BuiltinGeneFieldOverride => {
+        const b = extractFieldBaseline(selectedLocus, copyCount);
+        return {
+          field: b.field,
+          operation: b.operation,
+          strength: b.strength,
+          frequency: b.frequency,
+          ...(b.params ? { params: { ...b.params } } : {}),
+          paramOverrides: {},
+        };
+      };
+      const baseF1 = cur.field1x ?? seedFieldMeta(1);
       const baseF2 =
         cur.field2x ??
-        (activeDef.mode === 'codominant' ? extractFieldBaseline(selectedLocus, 2) : undefined);
+        (activeDef.mode === 'codominant' ? seedFieldMeta(2) : undefined);
       if (slot === 'field1x') {
         const next1: BuiltinGeneFieldOverride = {
           ...baseF1,
@@ -1273,6 +1334,144 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                   />
                 </label>
               </div>
+
+              {/* 4-Color Field Split Thresholds (Pattern Core & Base Core) */}
+              <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2.5 text-xs">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                  Multi-Color Field Splits (Up to 4 Colors)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <EditableSlider
+                    label="Pattern Split Threshold (1.0 = off)"
+                    value={effectiveField1x.paramOverrides?.patternSplitThreshold ?? 1.0}
+                    min={0.05}
+                    max={1.0}
+                    step={0.02}
+                    onChange={(next) => updateField('field1x', {}, { patternSplitThreshold: next })}
+                  />
+                  <label className="flex items-center gap-2.5 p-2 rounded-lg bg-[#14110E] border border-[#D8BC87]/18">
+                    <input
+                      type="color"
+                      value={effectivePal1x.accentColor ?? '#C93C2B'}
+                      onChange={(e) => updatePalette('palette1x', { accentColor: e.target.value })}
+                      className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#E6DAC8] truncate">3rd Color (Pattern Core)</div>
+                      <div className="font-mono-code text-[9px] text-[#9E8F7B]">
+                        {effectivePal1x.accentColor ?? '#C93C2B'}
+                      </div>
+                    </div>
+                  </label>
+
+                  <EditableSlider
+                    label="Base Split Threshold (0.0 = off)"
+                    value={effectiveField1x.paramOverrides?.baseSplitThreshold ?? 0.0}
+                    min={0.0}
+                    max={0.95}
+                    step={0.02}
+                    onChange={(next) => updateField('field1x', {}, { baseSplitThreshold: next })}
+                  />
+                  <label className="flex items-center gap-2.5 p-2 rounded-lg bg-[#14110E] border border-[#D8BC87]/18">
+                    <input
+                      type="color"
+                      value={effectivePal1x.baseAccentColor ?? effectivePal1x.patternSecondary ?? '#F7E7B8'}
+                      onChange={(e) => updatePalette('palette1x', { baseAccentColor: e.target.value })}
+                      className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#E6DAC8] truncate">4th Color (Base Core)</div>
+                      <div className="font-mono-code text-[9px] text-[#9E8F7B]">
+                        {effectivePal1x.baseAccentColor ?? effectivePal1x.patternSecondary ?? '#F7E7B8'}
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* Dermal Chromatophore Unit (DCU) Color Handlers */}
+              {(() => {
+                const baselineDcu = getBuiltinDefaultDcuFilter(selectedLocus, 1);
+                const activeDcu = effectivePal1x.dcuFilter ?? baselineDcu;
+                const setDcuField = (
+                  key: 'melaninScale' | 'xanthoScale' | 'erythroScale' | 'iridoScale' | 'leucoLift',
+                  next: number
+                ) =>
+                  updatePalette('palette1x', {
+                    dcuFilter: { ...(activeDcu ?? {}), [key]: next },
+                  });
+                return (
+                  <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                          Dermal Chromatophore (DCU) Handlers
+                        </span>
+                        {effectivePal1x.dcuFilter ? (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#3A2D18] text-[#F5C97B]">
+                            Custom
+                          </span>
+                        ) : baselineDcu ? (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#1F3432] text-[#7AD6CE]">
+                            Built-in
+                          </span>
+                        ) : null}
+                      </div>
+                      {effectivePal1x.dcuFilter && (
+                        <button
+                          type="button"
+                          onClick={() => updatePalette('palette1x', { dcuFilter: undefined })}
+                          className="text-[10px] text-[#E0A490] hover:text-[#F8C8B8] cursor-pointer"
+                        >
+                          Reset DCU
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <EditableSlider
+                        label="Melanin (black, brown) Scale"
+                        value={activeDcu?.melaninScale ?? 1.0}
+                        min={0}
+                        max={2.0}
+                        step={0.05}
+                        onChange={(next) => setDcuField('melaninScale', next)}
+                      />
+                      <EditableSlider
+                        label="Xanthophore (yellow, gold) Scale"
+                        value={activeDcu?.xanthoScale ?? 1.0}
+                        min={0}
+                        max={2.0}
+                        step={0.05}
+                        onChange={(next) => setDcuField('xanthoScale', next)}
+                      />
+                      <EditableSlider
+                        label="Erythrophore (red, orange) Scale"
+                        value={activeDcu?.erythroScale ?? 1.0}
+                        min={0}
+                        max={2.0}
+                        step={0.05}
+                        onChange={(next) => setDcuField('erythroScale', next)}
+                      />
+                      <EditableSlider
+                        label="Iridophore (blue, cyan, violet) Scale"
+                        value={activeDcu?.iridoScale ?? 1.0}
+                        min={0}
+                        max={2.0}
+                        step={0.05}
+                        onChange={(next) => setDcuField('iridoScale', next)}
+                      />
+                      <EditableSlider
+                        label="Leucophore (white, brightness) Lift"
+                        value={activeDcu?.leucoLift ?? 0.0}
+                        min={-0.5}
+                        max={0.6}
+                        step={0.02}
+                        onChange={(next) => setDcuField('leucoLift', next)}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Section 3: Pattern Field & Skin Params */}
@@ -1396,6 +1595,22 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                       onChange={(next) => updateField('field1x', { frequency: next })}
                     />
                     <EditableSlider
+                      label="Horizontal Freq (U)"
+                      value={effectiveField1x.paramOverrides?.frequencyU ?? 1}
+                      min={0.35}
+                      max={2.5}
+                      step={0.05}
+                      onChange={(next) => updateField('field1x', {}, { frequencyU: next })}
+                    />
+                    <EditableSlider
+                      label="Vertical Freq (V)"
+                      value={effectiveField1x.paramOverrides?.frequencyV ?? 1}
+                      min={0.35}
+                      max={2.5}
+                      step={0.05}
+                      onChange={(next) => updateField('field1x', {}, { frequencyV: next })}
+                    />
+                    <EditableSlider
                       label="Coverage"
                       value={effectiveField1x.paramOverrides?.coverage ?? 0.5}
                       min={0.14}
@@ -1428,22 +1643,62 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                       step={0.02}
                       onChange={(next) => updateField('field1x', {}, { symmetry: next })}
                     />
+                    <EditableSlider
+                      label="Seed Mobility"
+                      value={effectiveField1x.paramOverrides?.seedMobility ?? 0.18}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { seedMobility: next })}
+                    />
+                    <EditableSlider
+                      label="Cell Connectivity"
+                      value={effectiveField1x.paramOverrides?.cellConnectivity ?? 0.16}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { cellConnectivity: next })}
+                    />
                   </div>
                 </div>
 
                 {/* Category 2: Dorsal & Structure */}
                 <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
-                    Dorsal &amp; Structure
+                    Dorsal &amp; Structure (Freely Mixable)
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <EditableSlider
-                      label="Dorsal Bias"
-                      value={effectiveField1x.paramOverrides?.dorsalBias ?? 0}
-                      min={-0.5}
-                      max={0.95}
-                      step={0.04}
-                      onChange={(next) => updateField('field1x', {}, { dorsalBias: next })}
+                      label="Dorsal Stripe (Solid)"
+                      value={effectiveField1x.paramOverrides?.dorsalStripe ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { dorsalStripe: next })}
+                    />
+                    <EditableSlider
+                      label="Flank Clear"
+                      value={effectiveField1x.paramOverrides?.flankClear ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { flankClear: next })}
+                    />
+                    <EditableSlider
+                      label="Dorsal Rails (Twin Pinstripes)"
+                      value={effectiveField1x.paramOverrides?.dorsalRails ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { dorsalRails: next })}
+                    />
+                    <EditableSlider
+                      label="Dorsal Beading (Split Center)"
+                      value={effectiveField1x.paramOverrides?.dorsalBeading ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { dorsalBeading: next })}
                     />
 
                     <label className="space-y-1">
@@ -1519,20 +1774,12 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                   </div>
                 </div>
 
-                {/* Category 4: Color Split, Bleeding & Blushing */}
+                {/* Category 4: Interior Bleeding & Blushing */}
                 <div className="rounded-lg bg-[#1A1511] border border-[#D8BC87]/15 p-2.5 space-y-2">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
-                    Color Split, Bleeding &amp; Blushing
+                    Interior Bleeding &amp; Blushing
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <EditableSlider
-                      label="3-Color Split"
-                      value={effectiveField1x.paramOverrides?.accentBandStrength ?? 0}
-                      min={0}
-                      max={1}
-                      step={0.04}
-                      onChange={(next) => updateField('field1x', {}, { accentBandStrength: next })}
-                    />
                     <EditableSlider
                       label="Blush"
                       value={effectiveField1x.paramOverrides?.blush ?? 0.25}
@@ -1589,7 +1836,7 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
                     Surface &amp; Accents
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                     <EditableSlider
                       label="Speckling"
                       value={effectiveField1x.paramOverrides?.speckleAmount ?? 0}
@@ -1606,6 +1853,69 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                       step={0.04}
                       onChange={(next) => updateField('field1x', {}, { scaleRelief: next })}
                     />
+                    <EditableSlider
+                      label="Speckle Size Min"
+                      value={effectiveField1x.paramOverrides?.speckleSizeMin ?? 0.16}
+                      min={0.04}
+                      max={0.75}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { speckleSizeMin: next })}
+                    />
+                    <EditableSlider
+                      label="Speckle Size Max"
+                      value={effectiveField1x.paramOverrides?.speckleSizeMax ?? 0.38}
+                      min={0.04}
+                      max={0.85}
+                      step={0.02}
+                      onChange={(next) => updateField('field1x', {}, { speckleSizeMax: next })}
+                    />
+                    {(() => {
+                      const rawSc = effectivePal1x.speckleColor ?? 'primary';
+                      const isCustomHex = rawSc.startsWith('#');
+                      const selectVal = isCustomHex ? 'custom' : rawSc;
+                      return (
+                        <div className="sm:col-span-2 flex flex-wrap items-center gap-3 pt-0.5">
+                          <label className="flex-1 min-w-[180px] space-y-1">
+                            <span className="text-[#B3A490]">Speckle Color</span>
+                            <select
+                              value={selectVal}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === 'custom') {
+                                  updatePalette('palette1x', {
+                                    speckleColor: isCustomHex ? rawSc : '#1C1513',
+                                  });
+                                } else {
+                                  updatePalette('palette1x', { speckleColor: val });
+                                }
+                              }}
+                              className="w-full px-2 py-1 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 text-[#F5EFE4]"
+                            >
+                              <option value="primary">Pattern Color</option>
+                              <option value="base">Base Color</option>
+                              <option value="secondary">Secondary / Blush</option>
+                              <option value="accent">3rd Color (Pattern Core)</option>
+                              <option value="baseAccent">4th Color (Base Core)</option>
+                              <option value="outline">Outline</option>
+                              <option value="custom">Custom Color...</option>
+                            </select>
+                          </label>
+                          {isCustomHex && (
+                            <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 mt-4">
+                              <input
+                                type="color"
+                                value={rawSc}
+                                onChange={(e) =>
+                                  updatePalette('palette1x', { speckleColor: e.target.value })
+                                }
+                                className="w-6 h-6 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                              />
+                              <span className="font-mono-code text-[10px] text-[#E6DAC8]">{rawSc}</span>
+                            </label>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>

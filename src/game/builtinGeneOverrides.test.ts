@@ -169,3 +169,112 @@ test('applyBuiltinGeneOverrides updates Core, Fun Original, and Fun Elemental ge
   assert.equal(LOCUS_DEFINITIONS.chevron.name, baseChevron.name);
   assert.equal(LOCUS_DEFINITIONS.bismuth.name, baseBismuth.name);
 });
+
+test('WYSIWYG single-slider override modifies ONLY that parameter without resetting any other gene params or DCU filters', () => {
+  const originalSnapshot = getBuiltinGeneOverridesSnapshot();
+  try {
+    applyBuiltinGeneOverrides({ schemaVersion: 1, genes: {} });
+
+    const cases: Array<{
+      locus: 'ghi' | 'mojave' | 'enchi' | 'cobblestone' | 'milksnake';
+      paramKey: 'cellConnectivity' | 'seedMobility' | 'frequencyU' | 'coverage';
+      nextVal: number;
+    }> = [
+      { locus: 'ghi', paramKey: 'cellConnectivity', nextVal: 0.91 },
+      { locus: 'mojave', paramKey: 'seedMobility', nextVal: 0.64 },
+      { locus: 'enchi', paramKey: 'frequencyU', nextVal: 1.45 },
+      { locus: 'cobblestone', paramKey: 'coverage', nextVal: 0.68 },
+      { locus: 'milksnake', paramKey: 'frequencyU', nextVal: 1.35 },
+    ];
+
+    for (const tc of cases) {
+      applyBuiltinGeneOverrides({ schemaVersion: 1, genes: {} });
+      const before = evaluatePhenotype(makeGenotype({ [tc.locus]: [1, 0] }), 0.42);
+      const beforeParams = before.skinSpec!.params;
+      const firstC = before.skinSpec!.contributions[0];
+
+      applyBuiltinGeneOverrides({
+        schemaVersion: 1,
+        genes: {
+          [tc.locus]: {
+            field1x: {
+              field: firstC?.field ?? 'voronoi_network',
+              operation: firstC?.operation ?? 'blend',
+              strength: firstC?.strength ?? 0.82,
+              frequency: firstC?.frequency ?? Number(beforeParams.frequency.toFixed(2)),
+              ...(firstC?.params ? { params: { ...firstC.params } } : {}),
+              paramOverrides: { [tc.paramKey]: tc.nextVal },
+            },
+          },
+        },
+      });
+
+      const after = evaluatePhenotype(makeGenotype({ [tc.locus]: [1, 0] }), 0.42);
+      const afterParams = after.skinSpec!.params;
+
+      assert.equal(afterParams[tc.paramKey], tc.nextVal, `${tc.locus}.${tc.paramKey} updated`);
+      for (const k of Object.keys(beforeParams) as Array<keyof typeof beforeParams>) {
+        if (k === tc.paramKey) continue;
+        assert.equal(
+          afterParams[k],
+          beforeParams[k],
+          `${tc.locus} untouched param ${String(k)} must remain identical`
+        );
+      }
+      assert.equal(
+        after.skinSpec!.contributions.length,
+        before.skinSpec!.contributions.length,
+        `${tc.locus} must not duplicate contributions`
+      );
+    }
+
+    // Verify Axanthic custom DCU filter actually applies (not silenced by effPal)
+    applyBuiltinGeneOverrides({ schemaVersion: 1, genes: {} });
+    const defaultAxMilk = evaluatePhenotype(
+      makeGenotype({ axanthic: [1, 1], milksnake: [1, 0] }),
+      0.42
+    );
+    applyBuiltinGeneOverrides({
+      schemaVersion: 1,
+      genes: {
+        axanthic: {
+          palette1x: {
+            base: '#A0A0A0',
+            patternPrimary: '#222222',
+            dcuFilter: { melaninScale: 1, xanthoScale: 0.75, erythroScale: 0.75, iridoScale: 1, leucoLift: 0 },
+          },
+        },
+      },
+    });
+    const softAxMilk = evaluatePhenotype(
+      makeGenotype({ axanthic: [1, 1], milksnake: [1, 0] }),
+      0.42
+    );
+    assert.notEqual(
+      softAxMilk.palette.accentColor,
+      defaultAxMilk.palette.accentColor,
+      'Custom Axanthic DCU override must visibly update Axanthic x Milk Band accent color'
+    );
+
+    // Verify editing ONLY outline on Lavender Albino changes ONLY outline (zero color shift on base/primary/etc.)
+    applyBuiltinGeneOverrides({ schemaVersion: 1, genes: {} });
+    const lavBefore = evaluatePhenotype(makeGenotype({ lavenderalbino: [1, 1] }), 0.42).palette;
+    applyBuiltinGeneOverrides({
+      schemaVersion: 1,
+      genes: {
+        lavenderalbino: {
+          palette1x: { outline: '#552288' },
+        },
+      },
+    });
+    const lavAfter = evaluatePhenotype(makeGenotype({ lavenderalbino: [1, 1] }), 0.42).palette;
+    assert.equal(lavAfter.outline, '#552288', 'Lavender Albino outline updated');
+    assert.equal(lavAfter.base, lavBefore.base, 'Lavender Albino base must not shift');
+    assert.equal(lavAfter.patternPrimary, lavBefore.patternPrimary, 'Lavender Albino patternPrimary must not shift');
+    assert.equal(lavAfter.patternSecondary, lavBefore.patternSecondary, 'Lavender Albino patternSecondary must not shift');
+    assert.equal(lavAfter.headBlush, lavBefore.headBlush, 'Lavender Albino headBlush must not shift');
+    assert.equal(lavAfter.eyeIris, lavBefore.eyeIris, 'Lavender Albino eyeIris must not shift');
+  } finally {
+    applyBuiltinGeneOverrides(originalSnapshot);
+  }
+});

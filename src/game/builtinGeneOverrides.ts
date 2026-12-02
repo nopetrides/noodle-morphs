@@ -13,10 +13,12 @@ export const BUILTIN_GENE_OVERRIDES_SCHEMA_VERSION = 1;
 export const BUILTIN_GENE_OVERRIDES_REL_PATH = 'src/game/builtinGeneOverridesData.ts';
 
 export interface BuiltinGenePaletteOverride {
-  base: string;
-  patternPrimary: string;
+  base?: string;
+  patternPrimary?: string;
   patternSecondary?: string;
   accentColor?: string;
+  baseAccentColor?: string;
+  speckleColor?: string;
   belly?: string;
   outline?: string;
   eyeIris?: string;
@@ -25,6 +27,14 @@ export interface BuiltinGenePaletteOverride {
   bodyOpacity?: number;
   /** Blend weight in [0.2, 1.0] when mixed with other visual genes */
   pigmentWeight?: number;
+  /** Optional Dermal Chromatophore Unit (DCU) biological filter multipliers */
+  dcuFilter?: {
+    melaninScale?: number;
+    xanthoScale?: number;
+    erythroScale?: number;
+    iridoScale?: number;
+    leucoLift?: number;
+  };
 }
 
 export interface BuiltinGeneFieldOverride {
@@ -126,17 +136,29 @@ function validatePaletteOverride(
     return undefined;
   }
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.base !== 'string' || !HEX_COLOR_RE.test(obj.base)) {
-    errors.push(`${path}.base must be a 6-digit hex color.`);
-  }
-  if (typeof obj.patternPrimary !== 'string' || !HEX_COLOR_RE.test(obj.patternPrimary)) {
-    errors.push(`${path}.patternPrimary must be a 6-digit hex color.`);
-  }
-  const optHex = ['patternSecondary', 'accentColor', 'belly', 'outline', 'eyeIris', 'headBlush'] as const;
+  const optHex = [
+    'base',
+    'patternPrimary',
+    'patternSecondary',
+    'accentColor',
+    'baseAccentColor',
+    'belly',
+    'outline',
+    'eyeIris',
+    'headBlush',
+  ] as const;
   for (const key of optHex) {
     if (obj[key] !== undefined && (typeof obj[key] !== 'string' || !HEX_COLOR_RE.test(obj[key]))) {
       errors.push(`${path}.${key} must be a 6-digit hex color.`);
     }
+  }
+  const SPECKLE_KEYS = new Set(['primary', 'base', 'secondary', 'accent', 'baseAccent', 'outline']);
+  if (
+    obj.speckleColor !== undefined &&
+    (typeof obj.speckleColor !== 'string' ||
+      (!SPECKLE_KEYS.has(obj.speckleColor) && !HEX_COLOR_RE.test(obj.speckleColor)))
+  ) {
+    errors.push(`${path}.speckleColor must be a morph color key or 6-digit hex color.`);
   }
   const bodyOpacity =
     typeof obj.bodyOpacity === 'number' && Number.isFinite(obj.bodyOpacity)
@@ -148,14 +170,25 @@ function validatePaletteOverride(
       : undefined;
 
   return {
-    base: typeof obj.base === 'string' ? obj.base.toUpperCase() : '#B5894F',
-    patternPrimary:
-      typeof obj.patternPrimary === 'string' ? obj.patternPrimary.toUpperCase() : '#2E2219',
+    ...(typeof obj.base === 'string' ? { base: obj.base.toUpperCase() } : {}),
+    ...(typeof obj.patternPrimary === 'string'
+      ? { patternPrimary: obj.patternPrimary.toUpperCase() }
+      : {}),
     ...(typeof obj.patternSecondary === 'string'
       ? { patternSecondary: obj.patternSecondary.toUpperCase() }
       : {}),
     ...(typeof obj.accentColor === 'string'
       ? { accentColor: obj.accentColor.toUpperCase() }
+      : {}),
+    ...(typeof obj.baseAccentColor === 'string'
+      ? { baseAccentColor: obj.baseAccentColor.toUpperCase() }
+      : {}),
+    ...(typeof obj.speckleColor === 'string'
+      ? {
+          speckleColor: HEX_COLOR_RE.test(obj.speckleColor)
+            ? obj.speckleColor.toUpperCase()
+            : obj.speckleColor,
+        }
       : {}),
     ...(typeof obj.belly === 'string' ? { belly: obj.belly.toUpperCase() } : {}),
     ...(typeof obj.outline === 'string' ? { outline: obj.outline.toUpperCase() } : {}),
