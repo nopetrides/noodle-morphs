@@ -1769,6 +1769,17 @@ function derivePalette(
     addPigmentVoice('#8E6F9E', 0.62);
   }
 
+  // Count total active visual loci so solo genes get 100% literal WYSIWYG swatch overrides,
+  // while multi-gene combos (e.g. Desert Ghost × Super Banana) blend cleanly without one gene
+  // clobbering the other!
+  let activeVisualLociCount = 0;
+  for (const l of LOCI_ORDER) {
+    const c = countAlleles(genotype[l]);
+    if (c === 0) continue;
+    if (LOCUS_DEFINITIONS[l].mode === 'recessive' && c < 2) continue;
+    activeVisualLociCount++;
+  }
+
   // Apply sparse Dev Gene Editor palette overrides for non-elemental Core & Fun loci
   // (Color swatches on built-in DCU filter genes are deferred until AFTER the DCU filter stage
   // so editing e.g. Outline on Lavender Albino changes ONLY Outline and never double-filters!)
@@ -1783,8 +1794,7 @@ function derivePalette(
     const def = LOCUS_DEFINITIONS[loc];
     if (def.mode === 'recessive' && count < 2) continue;
     const pal = count === 2 && ov.palette2x ? ov.palette2x : ov.palette1x;
-    const hasOtherDrivers =
-      hasElemental || appliedBuiltinPaletteCount > 0 || (loc !== 'banana' && banana >= 1);
+    const hasOtherDrivers = activeVisualLociCount > 1;
     if (typeof pal.bodyOpacity === 'number' && pal.bodyOpacity < bodyOpacity) {
       bodyOpacity = clamp(pal.bodyOpacity, 0.28, 1);
     }
@@ -2126,18 +2136,23 @@ function derivePalette(
   }
 
   // Apply any explicit swatch overrides on DCU filter genes (e.g. Outline on Lavender Albino)
-  // AFTER the DCU filter stage so editing a single color swatch never double-filters or shifts other colors!
-  for (const { pal } of deferredDcuGeneColorOverrides) {
-    if (pal.base) base = pal.base;
-    if (pal.patternPrimary) patternPrimary = pal.patternPrimary;
-    if (pal.patternSecondary) patternSecondary = pal.patternSecondary;
-    if (pal.headBlush) headBlush = pal.headBlush;
-    if (pal.accentColor) accentColor = pal.accentColor;
-    if (pal.baseAccentColor) baseAccentColor = pal.baseAccentColor;
-    if (pal.speckleColor) speckleColor = pal.speckleColor;
-    if (pal.belly) belly = pal.belly;
-    if (pal.outline) outline = pal.outline;
-    if (pal.eyeIris) eyeIris = pal.eyeIris;
+  // AFTER the DCU filter stage:
+  // - Solo (!hasOther): exact 1:1 WYSIWYG swatches from the Dev Gene Editor.
+  // - Combo (hasOther): the DCU biological filter already transformed the partner gene's colors,
+  //   so we do NOT overwrite the partner's base/pattern with the DCU gene's solo Classic swatches!
+  for (const { pal, hasOther } of deferredDcuGeneColorOverrides) {
+    if (!hasOther) {
+      if (pal.base) base = pal.base;
+      if (pal.patternPrimary) patternPrimary = pal.patternPrimary;
+      if (pal.patternSecondary) patternSecondary = pal.patternSecondary;
+      if (pal.headBlush) headBlush = pal.headBlush;
+      if (pal.belly) belly = pal.belly;
+      if (pal.outline) outline = pal.outline;
+      if (pal.eyeIris) eyeIris = pal.eyeIris;
+    }
+    if (pal.accentColor && !accentColor) accentColor = pal.accentColor;
+    if (pal.baseAccentColor && !baseAccentColor) baseAccentColor = pal.baseAccentColor;
+    if (pal.speckleColor && !speckleColor) speckleColor = pal.speckleColor;
   }
 
   // Leucistic complexes (pure white coat with signature eyes)
@@ -3224,9 +3239,16 @@ export function deriveSkinPhenotypeSpec(
   }
 
   // Apply explicit Dev Gene Editor paramOverrides LAST so every edited slider value is 100% WYSIWYG
-  // while all untouched parameters retain their exact native + polygenic values
+  // while all untouched parameters retain their exact native + polygenic values.
+  // In multi-gene combos, a non-speckling gene's `speckleAmount: 0` gently softens rather than
+  // erasing speckling introduced by a partner gene.
+  const isMultiOverride = deferredParamOverrides.length > 1;
   for (const po of deferredParamOverrides) {
+    const prevSpeckle = params.speckleAmount;
     applyBuiltinParamOverrides(params, po);
+    if (isMultiOverride && prevSpeckle > 0.01 && po && po.speckleAmount === 0) {
+      params.speckleAmount = prevSpeckle * 0.82;
+    }
   }
 
   // Final divide-by-zero & NaN safety guards (intentionally uncapped so Dev Gene Editor / Gene Studio

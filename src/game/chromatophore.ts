@@ -273,8 +273,9 @@ export function applyDesertGhostDcu(
   role: 'base' | 'primary' | 'secondary' | 'accent' | 'head'
 ): string {
   const dcu = hexToDcu(hex);
-  if (role === 'primary') {
-    dcu.melanin = clamp(dcu.melanin + 0.12, 0, 0.96);
+  const isDarkMelaninAccent = role === 'accent' && dcu.melanin > 0.72;
+  if (role === 'primary' || isDarkMelaninAccent) {
+    dcu.melanin = clamp(dcu.melanin + 0.12, 0, 0.98);
     dcu.leuco = clamp(dcu.leuco * 0.75, 0, 1);
   } else {
     dcu.melanin = clamp(dcu.melanin * 0.45, 0, 1);

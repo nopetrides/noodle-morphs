@@ -41,6 +41,7 @@ import type {
   ActiveDrawerTab,
   EconomyState,
   InheritanceMode,
+  LocusId,
   MorphDiscovery,
   MorphTag,
   SnakeEntity,
@@ -217,6 +218,37 @@ export function GalleryDrawer({
   );
 
   const customMorphsEnabled = hasContentFlag(contentFlags, ContentFlag.CustomMorphs);
+
+  // Known / discovered loci: any gene currently owned in the collection (visual or het,
+  // matching the Morph Simulator) OR previously discovered in the Morphdex
+  const knownLociSet = useMemo(() => {
+    const set = new Set<LocusId>();
+    for (const snake of snakes) {
+      for (const loc of enabledLoci) {
+        if (countAlleles(snake.genotype[loc]) > 0) set.add(loc);
+      }
+    }
+    const discKeysArr = Array.from(discoveredKeys);
+    for (const loc of enabledLoci) {
+      if (set.has(loc)) continue;
+      const def = LOCUS_DEFINITIONS[loc];
+      const norm = def.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const superNorm = def.superName?.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const matchesKey = (token: string) =>
+        discKeysArr.some(
+          (k) =>
+            k === token ||
+            k.startsWith(`${token}-`) ||
+            k.endsWith(`-${token}`) ||
+            k.includes(`-${token}-`)
+        );
+      if (matchesKey(norm) || (superNorm && matchesKey(superNorm))) {
+        set.add(loc);
+      }
+    }
+    return set;
+  }, [snakes, discoveredKeys, enabledLoci]);
+
   const discoveredSynthesisRecipes = useMemo(() => {
     if (!customMorphsEnabled) return [];
     return ELEMENTAL_SYNTHESIS_RECIPES.filter((recipe) => {
@@ -884,65 +916,78 @@ export function GalleryDrawer({
                 )}
               </div>
 
-              {/* Genetics Field Reference with Mode & Custom Filter */}
-              <div className="rounded-xl bg-[#221D17] border border-[#D8BC87]/18 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold text-[#D9C7AE]">
-                    Ball Python Genetics Reference ({enabledLoci.length} Traits
-                    {customEnabled ? ' · Real-World + Custom Originals' : ' · Real-World Only'})
-                  </h4>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(customEnabled
-                      ? (['all', 'dominant', 'codominant', 'recessive', 'custom'] as const)
-                      : (['all', 'dominant', 'codominant', 'recessive'] as const)
-                    ).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setRefModeFilter(m)}
-                        className={`px-2 py-0.5 rounded text-[11px] capitalize cursor-pointer ${
-                          refModeFilter === m
-                            ? m === 'custom'
-                              ? 'bg-[#9B6EDB] text-white font-semibold'
-                              : 'bg-[#D9A754] text-[#1C1610] font-semibold'
-                            : 'bg-[#2C251E] text-[#B8AA96] hover:text-[#F5EFE4]'
-                        }`}
-                      >
-                        {m}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-2 text-xs">
-                  {enabledLoci.filter((id) => {
-                    const def = LOCUS_DEFINITIONS[id];
-                    if (isSynthesisOnlyLocus(id)) {
-                      const normKey = def.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-                      const known =
-                        discoveredKeys.has(normKey) ||
-                        snakes.some((s) => countAlleles(s.genotype[id]) > 0);
-                      if (!known) return false;
-                    }
-                    if (refModeFilter === 'all') return true;
-                    if (refModeFilter === 'custom') return Boolean(def.isCustom);
-                    return def.mode === refModeFilter;
-                  }).map((id) => {
-                    const def = LOCUS_DEFINITIONS[id];
-                    const synthTier = getElementalTier(id);
-                    return (
-                      <div key={id} className="text-[#B8AA96]">
-                        <span className="font-semibold text-[#EFE5D6]">{def.name}</span>{' '}
-                        {def.isCustom && (
-                          <span className="inline-block text-[10px] font-semibold px-1.5 py-0.2 rounded bg-[#3B2B4B] text-[#DEC2FF] border border-[#9B6EDB]/35 mr-1">
-                            {synthTier !== null && synthTier > 0 ? `✦ T${synthTier}` : 'Custom'}
-                          </span>
-                        )}
-                        <span className="text-[#9E8F7B]">({def.mode})</span> — {def.visualEffect}
+              {/* Genetics Field Reference with Mode & Custom Filter (Known / Discovered Genes Only) */}
+              {(() => {
+                const modeMatchingLoci = enabledLoci.filter((id) => {
+                  const def = LOCUS_DEFINITIONS[id];
+                  if (refModeFilter === 'all') return true;
+                  if (refModeFilter === 'custom') return Boolean(def.isCustom);
+                  return def.mode === refModeFilter;
+                });
+                const knownMatchingLoci = modeMatchingLoci.filter((id) => knownLociSet.has(id));
+                const undiscoveredRefCount = Math.max(0, modeMatchingLoci.length - knownMatchingLoci.length);
+                return (
+                  <div className="rounded-xl bg-[#221D17] border border-[#D8BC87]/18 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold text-[#D9C7AE]">
+                        Ball Python Genetics Reference ({knownMatchingLoci.length} Discovered
+                        {undiscoveredRefCount > 0 ? ` · +${undiscoveredRefCount} undiscovered` : ''}
+                        {customEnabled ? ' · Real-World + Custom Originals' : ' · Real-World Only'})
+                      </h4>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(customEnabled
+                          ? (['all', 'dominant', 'codominant', 'recessive', 'custom'] as const)
+                          : (['all', 'dominant', 'codominant', 'recessive'] as const)
+                        ).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setRefModeFilter(m)}
+                            className={`px-2 py-0.5 rounded text-[11px] capitalize cursor-pointer ${
+                              refModeFilter === m
+                                ? m === 'custom'
+                                  ? 'bg-[#9B6EDB] text-white font-semibold'
+                                  : 'bg-[#D9A754] text-[#1C1610] font-semibold'
+                                : 'bg-[#2C251E] text-[#B8AA96] hover:text-[#F5EFE4]'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
+                    </div>
+                    {knownMatchingLoci.length > 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-2 text-xs">
+                        {knownMatchingLoci.map((id) => {
+                          const def = LOCUS_DEFINITIONS[id];
+                          const synthTier = getElementalTier(id);
+                          return (
+                            <div key={id} className="text-[#B8AA96]">
+                              <span className="font-semibold text-[#EFE5D6]">{def.name}</span>{' '}
+                              {def.isCustom && (
+                                <span className="inline-block text-[10px] font-semibold px-1.5 py-0.2 rounded bg-[#3B2B4B] text-[#DEC2FF] border border-[#9B6EDB]/35 mr-1">
+                                  {synthTier !== null && synthTier > 0 ? `✦ T${synthTier}` : 'Custom'}
+                                </span>
+                              )}
+                              <span className="text-[#9E8F7B]">({def.mode})</span> — {def.visualEffect}
+                            </div>
+                          );
+                        })}
+                        {undiscoveredRefCount > 0 && (
+                          <div className="text-[#9E8F7B] italic">
+                            +{undiscoveredRefCount} undiscovered
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[#9E8F7B] italic">
+                        No discovered genes in this category yet
+                        {undiscoveredRefCount > 0 ? ` (+${undiscoveredRefCount} undiscovered)` : ''}.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
