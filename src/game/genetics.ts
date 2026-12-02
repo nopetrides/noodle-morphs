@@ -1816,7 +1816,20 @@ function derivePalette(
       headBlush = secW >= 0.99 ? pal.headBlush : mixHex(headBlush, pal.headBlush, secW);
     }
     if (pal.accentColor) {
-      accentColor = accentColor && hasOtherDrivers ? mixHex(accentColor, pal.accentColor, 0.6) : pal.accentColor;
+      const fOv = count === 2 && ov.field2x ? ov.field2x : ov.field1x;
+      const usesAccent =
+        loc === 'milksnake' ||
+        pal.speckleColor === 'accent' ||
+        (fOv?.paramOverrides?.patternSplitThreshold !== undefined &&
+          fOv.paramOverrides.patternSplitThreshold < 0.995) ||
+        (fOv?.paramOverrides?.accentBandStrength !== undefined &&
+          fOv.paramOverrides.accentBandStrength > 0.05);
+      if (!hasOtherDrivers || !accentColor || usesAccent) {
+        accentColor =
+          accentColor && hasOtherDrivers && usesAccent
+            ? mixHex(accentColor, pal.accentColor, 0.6)
+            : pal.accentColor;
+      }
     }
     if (pal.baseAccentColor) {
       baseAccentColor =
@@ -3238,16 +3251,48 @@ export function deriveSkinPhenotypeSpec(
     }
   }
 
-  // Apply explicit Dev Gene Editor paramOverrides LAST so every edited slider value is 100% WYSIWYG
-  // while all untouched parameters retain their exact native + polygenic values.
-  // In multi-gene combos, a non-speckling gene's `speckleAmount: 0` gently softens rather than
-  // erasing speckling introduced by a partner gene.
-  const isMultiOverride = deferredParamOverrides.length > 1;
+  // Count active visual loci so solo genes remain 100% literal WYSIWYG while multi-gene combos
+  // never let one gene's "off" sentinel (e.g. patternSplitThreshold: 1, accentBandStrength: 0,
+  // baseSplitThreshold: 0, speckleAmount: 0) disable a feature enabled by a partner gene!
+  let activeFieldVisualCount = 0;
+  for (const l of LOCI_ORDER) {
+    const c = countAlleles(genotype[l]);
+    if (c === 0) continue;
+    if (LOCUS_DEFINITIONS[l].mode === 'recessive' && c < 2) continue;
+    activeFieldVisualCount++;
+  }
+  const isMultiGeneCombo = activeFieldVisualCount > 1;
   for (const po of deferredParamOverrides) {
     const prevSpeckle = params.speckleAmount;
+    const prevAccentStrength = params.accentBandStrength;
+    const prevPatternSplit = params.patternSplitThreshold;
+    const prevBaseSplit = params.baseSplitThreshold;
     applyBuiltinParamOverrides(params, po);
-    if (isMultiOverride && prevSpeckle > 0.01 && po && po.speckleAmount === 0) {
-      params.speckleAmount = prevSpeckle * 0.82;
+    if (isMultiGeneCombo && po) {
+      if (prevSpeckle > 0.01 && po.speckleAmount === 0) {
+        params.speckleAmount = prevSpeckle * 0.82;
+      }
+      if (prevAccentStrength > 0.05 && po.accentBandStrength === 0) {
+        params.accentBandStrength = prevAccentStrength;
+      }
+      if (prevPatternSplit < 0.995 && (po.patternSplitThreshold ?? 1) >= 0.995) {
+        params.patternSplitThreshold = prevPatternSplit;
+      } else if (
+        prevPatternSplit < 0.995 &&
+        typeof po.patternSplitThreshold === 'number' &&
+        po.patternSplitThreshold < 0.995
+      ) {
+        params.patternSplitThreshold = Math.min(prevPatternSplit, po.patternSplitThreshold);
+      }
+      if (prevBaseSplit > 0.005 && (po.baseSplitThreshold ?? 0) <= 0.005) {
+        params.baseSplitThreshold = prevBaseSplit;
+      } else if (
+        prevBaseSplit > 0.005 &&
+        typeof po.baseSplitThreshold === 'number' &&
+        po.baseSplitThreshold > 0.005
+      ) {
+        params.baseSplitThreshold = Math.max(prevBaseSplit, po.baseSplitThreshold);
+      }
     }
   }
 
