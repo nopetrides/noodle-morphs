@@ -1821,7 +1821,7 @@ function derivePalette(
         loc === 'milksnake' ||
         pal.speckleColor === 'accent' ||
         (fOv?.paramOverrides?.patternSplitThreshold !== undefined &&
-          fOv.paramOverrides.patternSplitThreshold < 0.995) ||
+          fOv.paramOverrides.patternSplitThreshold > 0.005) ||
         (fOv?.paramOverrides?.accentBandStrength !== undefined &&
           fOv.paramOverrides.accentBandStrength > 0.05);
       if (!hasOtherDrivers || !accentColor || usesAccent) {
@@ -3020,7 +3020,7 @@ export function deriveSkinPhenotypeSpec(
     // + universal 3-Tone Split (`accentBandStrength`) so Mojave, Pastel, Axanthic, Albino, Cobblestone, etc.
     // transform the Milk Band heightmap directly!
     params.accentBandStrength = milksnake === 2 ? 1.0 : 0.92;
-    params.patternSplitThreshold = milksnake === 2 ? 0.62 : 0.66;
+    params.patternSplitThreshold = milksnake === 2 ? 0.62 : 0.57;
     params.coverage = clamp(params.coverage + 0.06, 0.52, 0.72);
     params.dorsalBias = Math.max(params.dorsalBias, 0);
     params.edgeSoftness = Math.min(params.edgeSoftness, 0.032);
@@ -3275,14 +3275,14 @@ export function deriveSkinPhenotypeSpec(
       if (prevAccentStrength > 0.05 && po.accentBandStrength === 0) {
         params.accentBandStrength = prevAccentStrength;
       }
-      if (prevPatternSplit < 0.995 && (po.patternSplitThreshold ?? 1) >= 0.995) {
+      if (prevPatternSplit > 0.005 && (po.patternSplitThreshold ?? 0) <= 0.005) {
         params.patternSplitThreshold = prevPatternSplit;
       } else if (
-        prevPatternSplit < 0.995 &&
+        prevPatternSplit > 0.005 &&
         typeof po.patternSplitThreshold === 'number' &&
-        po.patternSplitThreshold < 0.995
+        po.patternSplitThreshold > 0.005
       ) {
-        params.patternSplitThreshold = Math.min(prevPatternSplit, po.patternSplitThreshold);
+        params.patternSplitThreshold = Math.max(prevPatternSplit, po.patternSplitThreshold);
       }
       if (prevBaseSplit > 0.005 && (po.baseSplitThreshold ?? 0) <= 0.005) {
         params.baseSplitThreshold = prevBaseSplit;
@@ -3329,7 +3329,7 @@ export function deriveSkinPhenotypeSpec(
   params.speckleSizeMin = clamp(safeNum(params.speckleSizeMin, 0.16), 0.02, 1.0);
   params.speckleSizeMax = clamp(safeNum(params.speckleSizeMax, 0.38), 0.02, 1.0);
   params.accentBandStrength = Math.max(0, safeNum(params.accentBandStrength, 0));
-  params.patternSplitThreshold = clamp(safeNum(params.patternSplitThreshold, 1.0), 0, 1);
+  params.patternSplitThreshold = clamp(safeNum(params.patternSplitThreshold, 0.0), 0, 1);
   params.baseSplitThreshold = clamp(safeNum(params.baseSplitThreshold, 0.0), 0, 1);
   params.peakInvertThreshold = safeNum(params.peakInvertThreshold, 0.72);
   params.peakInvertFeather = Math.max(0.002, safeNum(params.peakInvertFeather, 0.07));

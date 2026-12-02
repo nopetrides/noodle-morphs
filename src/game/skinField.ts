@@ -1160,7 +1160,7 @@ export function createDefaultSkinFieldParams(): SkinFieldParams {
     speckleSizeMin: 0.16,
     speckleSizeMax: 0.38,
     accentBandStrength: 0,
-    patternSplitThreshold: 1.0,
+    patternSplitThreshold: 0.0,
     baseSplitThreshold: 0.0,
     peakInvertThreshold: 0.86,
     peakInvertFeather: 0.09,
@@ -1513,16 +1513,16 @@ function resolveSkinPoint(
 
   const hasDenimTwill = contributions.some((c) => c.field === 'denim_twill');
 
-  // Universal 4-Color Field Splitting:
-  // 1) Pattern Split (3rd Color / accentColor): any region with rawField >= patternSplitThreshold
-  //    cleanly becomes the 3rd color (1.0 = off; also honors legacy accentBandStrength for Milk Band!)
-  const patThresh = params.patternSplitThreshold ?? 1.0;
-  const hasExplicitPatSplit = patThresh < 0.995;
+  // Universal 4-Color Relative Field Splitting (0 = off, 0.5 = half of zone, 1 = full zone):
+  // 1) Pattern Split (3rd Color / accentColor): splits the Pattern zone [threshold, 1.0] proportionally
+  //    so low-coverage morphs (Spider, Clown, Enchi) still preserve a crisp Pattern border around the 3rd color!
+  const patSplit = clamp(params.patternSplitThreshold ?? 0.0, 0, 1);
+  const hasExplicitPatSplit = patSplit > 0.005;
   if (!hasDenimTwill && (hasExplicitPatSplit || params.accentBandStrength > 0.05)) {
-    const accentThreshold = hasExplicitPatSplit
-      ? clamp(patThresh, 0.02, 0.99)
-      : clamp(threshold + 0.24, 0.42, 0.84);
-    const accentSoft = Math.max(0.02, softness * 0.9);
+    const effPatSplit = hasExplicitPatSplit ? patSplit : 0.57;
+    const patternSpan = Math.max(0.04, 1 - threshold);
+    const accentThreshold = lerp(1.0, threshold, effPatSplit);
+    const accentSoft = Math.min(Math.max(0.015, softness * 0.85), Math.max(0.012, patternSpan * 0.28));
     const accentCore = smoothstep(accentThreshold - accentSoft, accentThreshold + accentSoft, field.rawField);
     const splitWeight = hasExplicitPatSplit ? 1.0 : clamp(params.accentBandStrength, 0, 1);
     const borderRing = primaryMask * (1 - accentCore * splitWeight * 0.95);
@@ -1530,13 +1530,15 @@ function resolveSkinPoint(
     primaryMask = clamp(borderRing, 0, 1);
   }
 
-  // 2) Base Split (4th Color / baseAccentColor): any region with rawField <= baseSplitThreshold
-  //    (deepest interior of light base regions) cleanly becomes the 4th color (0.0 = off!)
+  // 2) Base Split (4th Color / baseAccentColor): splits the Base zone [0.0, threshold] proportionally
+  //    (0 = off, 0.5 = half of Base zone, 1 = full Base zone)
   let baseAccentMask = 0;
-  const baseThresh = params.baseSplitThreshold ?? 0.0;
-  if (baseThresh > 0.005) {
-    const baseSoft = Math.max(0.02, softness * 0.9);
-    baseAccentMask = 1 - smoothstep(baseThresh - baseSoft, baseThresh + baseSoft, field.rawField);
+  const baseSplit = clamp(params.baseSplitThreshold ?? 0.0, 0, 1);
+  if (baseSplit > 0.005) {
+    const baseSpan = Math.max(0.04, threshold);
+    const baseThreshold = lerp(0.0, threshold, baseSplit);
+    const baseSoft = Math.min(Math.max(0.015, softness * 0.85), Math.max(0.012, baseSpan * 0.28));
+    baseAccentMask = 1 - smoothstep(baseThreshold - baseSoft, baseThreshold + baseSoft, field.rawField);
   }
 
   // Universal Interior Color Bleeding / Feathering (Yellow Belly):

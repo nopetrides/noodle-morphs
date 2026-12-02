@@ -334,9 +334,9 @@ export interface SkinFieldParams {
   speckleSizeMax: number;
   /** Multi-pigment third region strength (Pattern Split, e.g. Milk Band tricolor rings) 0..1 */
   accentBandStrength: number;
-  /** Field elevation threshold (0..1) above which Pattern splits into 3rd color (accentColor); default 0.72 */
+  /** Relative fraction (0..1, 0 = off) of the Pattern zone [threshold, 1] that becomes 3rd color (accentColor) */
   patternSplitThreshold: number;
-  /** Field elevation threshold (0..1) below which Base splits into 4th color (baseAccentColor); 0 = off */
+  /** Relative fraction (0..1, 0 = off) of the Base zone [0, threshold] that becomes 4th color (baseAccentColor) */
   baseSplitThreshold: number;
   /** Selective Peak Inversion: light-elevation threshold above which peaks invert into dark eyes (default 0.72) */
   peakInvertThreshold: number;

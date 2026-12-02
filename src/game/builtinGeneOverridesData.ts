@@ -150,7 +150,7 @@ export const BUILTIN_GENE_OVERRIDES: BuiltinGeneOverridesFile = {
           "frequencyU": 2.25,
           "frequencyV": 1.65,
           "baseSplitThreshold": 0,
-          "patternSplitThreshold": 1
+          "patternSplitThreshold": 0
         }
       }
     },
@@ -483,7 +483,7 @@ export const BUILTIN_GENE_OVERRIDES: BuiltinGeneOverridesFile = {
           "dorsalBeading": 0.08,
           "dorsalRails": 0.56,
           "baseSplitThreshold": 0,
-          "patternSplitThreshold": 1,
+          "patternSplitThreshold": 0,
           "lightInteriorBleed": 1,
           "lightBleedFocus": -1,
           "darkInteriorBleed": 0,

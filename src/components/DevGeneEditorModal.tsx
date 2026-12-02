@@ -235,7 +235,7 @@ function extractFieldBaseline(
       eyeCount: spec.params.eyeCount,
       eyeStrength: Number(spec.params.eyeStrength.toFixed(2)),
       accentBandStrength: Number(spec.params.accentBandStrength.toFixed(2)),
-      patternSplitThreshold: Number((spec.params.patternSplitThreshold ?? 1.0).toFixed(2)),
+      patternSplitThreshold: Number((spec.params.patternSplitThreshold ?? 0.0).toFixed(2)),
       baseSplitThreshold: Number((spec.params.baseSplitThreshold ?? 0.0).toFixed(2)),
       peakInvertThreshold: Number(spec.params.peakInvertThreshold.toFixed(2)),
       peakInvertFeather: Number(spec.params.peakInvertFeather.toFixed(3)),
@@ -1342,9 +1342,9 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                   <EditableSlider
-                    label="Pattern Split Threshold (1.0 = off)"
-                    value={effectiveField1x.paramOverrides?.patternSplitThreshold ?? 1.0}
-                    min={0.05}
+                    label="Pattern Split (0 = off, 0.5 = half)"
+                    value={effectiveField1x.paramOverrides?.patternSplitThreshold ?? 0.0}
+                    min={0.0}
                     max={1.0}
                     step={0.02}
                     onChange={(next) => updateField('field1x', {}, { patternSplitThreshold: next })}
@@ -1365,10 +1365,10 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                   </label>
 
                   <EditableSlider
-                    label="Base Split Threshold (0.0 = off)"
+                    label="Base Split (0 = off, 0.5 = half)"
                     value={effectiveField1x.paramOverrides?.baseSplitThreshold ?? 0.0}
                     min={0.0}
-                    max={0.95}
+                    max={1.0}
                     step={0.02}
                     onChange={(next) => updateField('field1x', {}, { baseSplitThreshold: next })}
                   />
