@@ -29,7 +29,12 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { applyAlbinoDcu, applyAxanthicDcu, applyPastelDcu } from '../game/chromatophore';
+import {
+  applyAlbinoDcu,
+  applyAxanthicDcu,
+  applyCustomDcuFilter,
+  applyPastelDcu,
+} from '../game/chromatophore';
 import { createWildTypeGenotype, evaluatePhenotype, motifForSkinField } from '../game/genetics';
 import {
   exportModPackJson,
@@ -40,6 +45,7 @@ import {
   type ModGrayscaleTexture,
   type ModLocusSpec,
   type ModPackSource,
+  type ModPaletteSpec,
   reconcileWorkshopModPacks,
   SAMPLE_CELESTIAL_PACK,
   uninstallModPack,
@@ -100,6 +106,10 @@ interface StudioGeneDraft {
   patternHex: string;
   superBaseHex: string;
   superPatternHex: string;
+  accentHex: string;
+  baseAccentHex: string;
+  speckleColor: string;
+  dcuFilter?: ModPaletteSpec['dcuFilter'];
   opacity: number;
   field: SkinFieldPrimitiveId;
   op: FieldOperation;
@@ -139,40 +149,53 @@ const STUDIO_MATH_GROUPS: Array<{ title: string; sliders: StudioSliderDef[] }> =
     title: 'Shape & Field',
     sliders: [
       { key: 'coverage', label: 'Coverage', min: 0.14, max: 0.86, step: 0.02, defaultVal: 0.44 },
-      { key: 'edgeSoftness', label: 'Edge Softness', min: 0.02, max: 0.2, step: 0.005, defaultVal: 0.065 },
+      { key: 'frequencyU', label: 'Horizontal Freq (U)', min: 0.35, max: 2.5, step: 0.05, defaultVal: 1.0 },
+      { key: 'frequencyV', label: 'Vertical Freq (V)', min: 0.35, max: 2.5, step: 0.05, defaultVal: 1.0 },
       { key: 'aspectRatio', label: 'Aspect Ratio', min: 0.55, max: 1.9, step: 0.05, defaultVal: 1.0 },
-      { key: 'warpStrength', label: 'Warp', min: 0, max: 0.85, step: 0.02, defaultVal: 0.24 },
+      { key: 'warpStrength', label: 'Warp Strength', min: 0, max: 0.95, step: 0.03, defaultVal: 0.24 },
+      { key: 'edgeSoftness', label: 'Edge Softness', min: 0.02, max: 0.2, step: 0.005, defaultVal: 0.065 },
       { key: 'symmetry', label: 'Symmetry', min: 0, max: 1, step: 0.02, defaultVal: 0.18 },
-      { key: 'dorsalBias', label: 'Dorsal Bias', min: -0.5, max: 0.92, step: 0.02, defaultVal: 0 },
+      { key: 'seedMobility', label: 'Seed Mobility', min: 0, max: 1, step: 0.02, defaultVal: 0.18 },
+      { key: 'cellConnectivity', label: 'Cell Connectivity', min: 0, max: 1, step: 0.02, defaultVal: 0.16 },
     ],
   },
   {
-    title: 'Selective Peak Inversion',
+    title: 'Dorsal & Structure (Freely Mixable)',
     sliders: [
-      { key: 'peakInvertThreshold', label: 'Inversion Threshold', min: 0.2, max: 1.0, step: 0.01, defaultVal: 0.72 },
-      { key: 'peakInvertFeather', label: 'Feathering', min: 0.005, max: 0.35, step: 0.005, defaultVal: 0.07 },
+      { key: 'dorsalStripe', label: 'Dorsal Stripe (Solid)', min: 0, max: 1, step: 0.02, defaultVal: 0 },
+      { key: 'flankClear', label: 'Flank Clear', min: 0, max: 1, step: 0.02, defaultVal: 0 },
+      { key: 'dorsalRails', label: 'Dorsal Rails (Twin Pinstripes)', min: 0, max: 1, step: 0.02, defaultVal: 0 },
+      { key: 'dorsalBeading', label: 'Dorsal Beading (Split Center)', min: 0, max: 1, step: 0.02, defaultVal: 0 },
+    ],
+  },
+  {
+    title: 'Selective Peak Inversion (Emergent Eyes)',
+    sliders: [
+      { key: 'peakInvertThreshold', label: 'Inversion Threshold', min: 0.2, max: 1.0, step: 0.01, defaultVal: 0.86 },
+      { key: 'peakInvertFeather', label: 'Feathering', min: 0.005, max: 0.35, step: 0.005, defaultVal: 0.09 },
       { key: 'peakInvertStrength', label: 'Inversion Strength', min: 0, max: 1, step: 0.02, defaultVal: 0 },
       { key: 'peakInvertValley', label: 'Valley Value', min: 0, max: 0.8, step: 0.02, defaultVal: 0 },
-      { key: 'peakInvertFalloff', label: 'Falloff Strength', min: 0.2, max: 4.0, step: 0.05, defaultVal: 1.0 },
+      { key: 'peakInvertFalloff', label: 'Falloff Strength', min: 0.2, max: 4.0, step: 0.05, defaultVal: 2.25 },
     ],
   },
   {
-    title: 'Color Split, Bleeding & Blushing',
+    title: 'Interior Bleeding & Blushing',
     sliders: [
-      { key: 'accentBandStrength', label: '3-Color Split', min: 0, max: 1, step: 0.04, defaultVal: 0 },
-      { key: 'blush', label: 'Blush', min: 0, max: 1, step: 0.02, defaultVal: 0.2 },
-      { key: 'flankFlame', label: 'Flank Flame', min: 0, max: 1, step: 0.02, defaultVal: 0.16 },
+      { key: 'blush', label: 'Blush', min: 0, max: 1, step: 0.04, defaultVal: 0.2 },
+      { key: 'flankFlame', label: 'Flank Flame', min: 0, max: 1, step: 0.04, defaultVal: 0.16 },
       { key: 'darkInteriorBleed', label: 'Dark Bleed', min: 0, max: 1, step: 0.04, defaultVal: 0 },
-      { key: 'darkBleedFocus', label: 'Dark Focus', min: -1, max: 1, step: 0.05, defaultVal: 0 },
+      { key: 'darkBleedFocus', label: 'Dark Bleed Focus', min: -1, max: 1, step: 0.05, defaultVal: 0 },
       { key: 'lightInteriorBleed', label: 'Light Bleed', min: 0, max: 1, step: 0.04, defaultVal: 0 },
-      { key: 'lightBleedFocus', label: 'Light Focus', min: -1, max: 1, step: 0.05, defaultVal: 0 },
+      { key: 'lightBleedFocus', label: 'Light Bleed Focus', min: -1, max: 1, step: 0.05, defaultVal: 0 },
     ],
   },
   {
     title: 'Surface & Accents',
     sliders: [
-      { key: 'speckleAmount', label: 'Speckle', min: 0, max: 1, step: 0.02, defaultVal: 0 },
-      { key: 'scaleRelief', label: 'Scale Relief', min: 0, max: 1, step: 0.02, defaultVal: 0.42 },
+      { key: 'speckleAmount', label: 'Speckling', min: 0, max: 1, step: 0.04, defaultVal: 0 },
+      { key: 'speckleSizeMin', label: 'Speckle Size Min', min: 0.04, max: 0.75, step: 0.02, defaultVal: 0.16 },
+      { key: 'speckleSizeMax', label: 'Speckle Size Max', min: 0.04, max: 0.85, step: 0.02, defaultVal: 0.38 },
+      { key: 'scaleRelief', label: 'Scale Relief', min: 0, max: 1, step: 0.04, defaultVal: 0.42 },
     ],
   },
 ];
@@ -342,6 +365,10 @@ function createDefaultGeneDraft(index = 1): StudioGeneDraft {
     patternHex: index === 1 ? '#6CF0E4' : '#F4C97A',
     superBaseHex: index === 1 ? '#121B3A' : '#241033',
     superPatternHex: index === 1 ? '#FF84E8' : '#7AF5E8',
+    accentHex: '#C93C2B',
+    baseAccentHex: '#F7E7B8',
+    speckleColor: 'primary',
+    dcuFilter: undefined,
     opacity: 1,
     field: 'crystal_facets',
     op: 'blend',
@@ -376,6 +403,10 @@ function locusSpecToStudioDraft(
     patternHex: loc.palette1x.patternPrimary,
     superBaseHex: loc.palette2x?.base ?? loc.palette1x.base,
     superPatternHex: loc.palette2x?.patternPrimary ?? loc.palette1x.patternPrimary,
+    accentHex: loc.palette1x.accentColor ?? '#C93C2B',
+    baseAccentHex: loc.palette1x.baseAccentColor ?? '#F7E7B8',
+    speckleColor: loc.palette1x.speckleColor ?? 'primary',
+    dcuFilter: loc.palette1x.dcuFilter ? { ...loc.palette1x.dcuFilter } : undefined,
     opacity: loc.palette1x.bodyOpacity ?? 1,
     field: loc.field1x.field,
     op: loc.field1x.operation,
@@ -735,6 +766,14 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
         palette1x: {
           base: g.baseHex,
           patternPrimary: g.patternHex,
+          ...((g.paramOverrides.patternSplitThreshold ?? 0) > 0.005 || g.speckleColor === 'accent'
+            ? { accentColor: g.accentHex }
+            : {}),
+          ...((g.paramOverrides.baseSplitThreshold ?? 0) > 0.005 || g.speckleColor === 'baseAccent'
+            ? { baseAccentColor: g.baseAccentHex }
+            : {}),
+          ...(g.speckleColor && g.speckleColor !== 'primary' ? { speckleColor: g.speckleColor } : {}),
+          ...(g.dcuFilter ? { dcuFilter: { ...g.dcuFilter } } : {}),
           bodyOpacity: g.opacity,
           pigmentWeight: 0.82,
         },
@@ -743,6 +782,14 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
             palette2x: {
               base: g.superBaseHex,
               patternPrimary: g.superPatternHex,
+              ...((g.paramOverrides.patternSplitThreshold ?? 0) > 0.005 || g.speckleColor === 'accent'
+                ? { accentColor: g.accentHex }
+                : {}),
+              ...((g.paramOverrides.baseSplitThreshold ?? 0) > 0.005 || g.speckleColor === 'baseAccent'
+                ? { baseAccentColor: g.baseAccentHex }
+                : {}),
+              ...(g.speckleColor && g.speckleColor !== 'primary' ? { speckleColor: g.speckleColor } : {}),
+              ...(g.dcuFilter ? { dcuFilter: { ...g.dcuFilter } } : {}),
               bodyOpacity: g.opacity,
               pigmentWeight: 0.92,
             },
@@ -816,6 +863,11 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
       frequency: activeGene.freq,
     };
     const pal = loc.palette1x;
+    const applyDcu = (hex: string) => (pal.dcuFilter ? applyCustomDcuFilter(hex, pal.dcuFilter) : hex);
+    const resolvedBase = applyDcu(pal.base);
+    const resolvedPrim = applyDcu(pal.patternPrimary);
+    const resolvedAccent = pal.accentColor ? applyDcu(pal.accentColor) : undefined;
+    const resolvedBaseAccent = pal.baseAccentColor ? applyDcu(pal.baseAccentColor) : undefined;
     const usesLiveMap = livePreviewMapId !== null;
     const effectiveField = usesLiveMap
       ? 'custom_map'
@@ -844,14 +896,17 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
       behaviorLabel: 'Studio Preview',
       healthPredisposition: 'Studio preview',
       palette: {
-        base: pal.base,
-        patternPrimary: pal.patternPrimary,
-        patternSecondary: pal.patternPrimary,
+        base: resolvedBase,
+        patternPrimary: resolvedPrim,
+        patternSecondary: resolvedPrim,
+        ...(resolvedAccent ? { accentColor: resolvedAccent } : {}),
+        ...(resolvedBaseAccent ? { baseAccentColor: resolvedBaseAccent } : {}),
+        ...(pal.speckleColor ? { speckleColor: pal.speckleColor } : {}),
         belly: '#F4EFE4',
         outline: '#1B1510',
-        eyeIris: pal.patternPrimary,
+        eyeIris: resolvedPrim,
         eyePupil: '#120E0B',
-        headBlush: pal.base,
+        headBlush: resolvedBase,
         isLeucistic: false,
         isAlbino: false,
         isPiebald: false,
@@ -891,6 +946,11 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
   const studioPreview2x = useMemo<SnakePhenotype>(() => {
     const loc = studioPackDraft.loci[activeGeneIdx] ?? studioPackDraft.loci[0];
     const pal = loc.palette2x ?? loc.palette1x;
+    const applyDcu2 = (hex: string) => (pal.dcuFilter ? applyCustomDcuFilter(hex, pal.dcuFilter) : hex);
+    const resolvedBase2 = applyDcu2(pal.base);
+    const resolvedPrim2 = applyDcu2(pal.patternPrimary);
+    const resolvedAccent2 = pal.accentColor ? applyDcu2(pal.accentColor) : undefined;
+    const resolvedBaseAccent2 = pal.baseAccentColor ? applyDcu2(pal.baseAccentColor) : undefined;
     const fld = loc.field2x ?? loc.field1x;
     const params = {
       ...createDefaultSkinFieldParams(),
@@ -911,14 +971,17 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
       morphKey: `preview-${loc.id}-2x`,
       morphName: loc.superName ?? `Super ${loc.name}`,
       palette: {
-        base: pal.base,
-        patternPrimary: pal.patternPrimary,
-        patternSecondary: pal.patternPrimary,
+        base: resolvedBase2,
+        patternPrimary: resolvedPrim2,
+        patternSecondary: resolvedPrim2,
+        ...(resolvedAccent2 ? { accentColor: resolvedAccent2 } : {}),
+        ...(resolvedBaseAccent2 ? { baseAccentColor: resolvedBaseAccent2 } : {}),
+        ...(pal.speckleColor ? { speckleColor: pal.speckleColor } : {}),
         belly: '#F4EFE4',
         outline: '#1B1510',
-        eyeIris: pal.patternPrimary,
+        eyeIris: resolvedPrim2,
         eyePupil: '#120E0B',
-        headBlush: pal.base,
+        headBlush: resolvedBase2,
         isLeucistic: false,
         isAlbino: false,
         isPiebald: false,
@@ -2463,48 +2526,224 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                 )}
               </div>
 
-              {/* Color Swatches */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                <label className="flex items-center gap-2 p-2 rounded-lg bg-[#241E18] border border-[#D8BC87]/18">
-                  <input
-                    type="color"
-                    value={activeGene.baseHex}
-                    onChange={(e) => updateActiveGene({ baseHex: e.target.value })}
-                    className="w-7 h-7 rounded cursor-pointer bg-transparent border-0"
-                  />
-                  <span className="text-[11px] text-[#D8CEBE]">1× Base</span>
-                </label>
-                <label className="flex items-center gap-2 p-2 rounded-lg bg-[#241E18] border border-[#D8BC87]/18">
-                  <input
-                    type="color"
-                    value={activeGene.patternHex}
-                    onChange={(e) => updateActiveGene({ patternHex: e.target.value })}
-                    className="w-7 h-7 rounded cursor-pointer bg-transparent border-0"
-                  />
-                  <span className="text-[11px] text-[#D8CEBE]">1× Pattern</span>
-                </label>
+              {/* Distinct 1× Visual vs. 2× Super Color Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="rounded-xl bg-[#201B16] border border-[#56B8B0]/30 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#8BE3DA]">
+                      <span className="px-1.5 py-0.5 rounded bg-[#1B3332] border border-[#56B8B0]/35">1×</span>
+                      <span>Single-Copy Colors</span>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex items-center gap-2 p-2 rounded-lg bg-[#16120E] border border-[#D8BC87]/18">
+                      <input
+                        type="color"
+                        value={activeGene.baseHex}
+                        onChange={(e) => updateActiveGene({ baseHex: e.target.value })}
+                        className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-[#E6DAC8] truncate">1× Base</div>
+                        <div className="font-mono-code text-[9px] text-[#9E8F7B]">{activeGene.baseHex}</div>
+                      </div>
+                    </label>
+                    <label className="flex items-center gap-2 p-2 rounded-lg bg-[#16120E] border border-[#D8BC87]/18">
+                      <input
+                        type="color"
+                        value={activeGene.patternHex}
+                        onChange={(e) => updateActiveGene({ patternHex: e.target.value })}
+                        className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-[#E6DAC8] truncate">1× Pattern</div>
+                        <div className="font-mono-code text-[9px] text-[#9E8F7B]">{activeGene.patternHex}</div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
                 {activeGene.mode === 'codominant' && (
-                  <>
-                    <label className="flex items-center gap-2 p-2 rounded-lg bg-[#241E18] border border-[#D8BC87]/18">
-                      <input
-                        type="color"
-                        value={activeGene.superBaseHex}
-                        onChange={(e) => updateActiveGene({ superBaseHex: e.target.value })}
-                        className="w-7 h-7 rounded cursor-pointer bg-transparent border-0"
-                      />
-                      <span className="text-[11px] text-[#D8CEBE]">2× Base</span>
-                    </label>
-                    <label className="flex items-center gap-2 p-2 rounded-lg bg-[#241E18] border border-[#D8BC87]/18">
-                      <input
-                        type="color"
-                        value={activeGene.superPatternHex}
-                        onChange={(e) => updateActiveGene({ superPatternHex: e.target.value })}
-                        className="w-7 h-7 rounded cursor-pointer bg-transparent border-0"
-                      />
-                      <span className="text-[11px] text-[#D8CEBE]">2× Pattern</span>
-                    </label>
-                  </>
+                  <div className="rounded-xl bg-[#211A28] border border-[#A97FE8]/40 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#DEC2FF]">
+                        <span className="px-1.5 py-0.5 rounded bg-[#362449] border border-[#A97FE8]/45">✦ 2× SUPER</span>
+                        <span>Super Form Colors</span>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex items-center gap-2 p-2 rounded-lg bg-[#17121C] border border-[#A97FE8]/25">
+                        <input
+                          type="color"
+                          value={activeGene.superBaseHex}
+                          onChange={(e) => updateActiveGene({ superBaseHex: e.target.value })}
+                          className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[11px] text-[#EFE6FA] truncate">2× Base</div>
+                          <div className="font-mono-code text-[9px] text-[#B6A1CC]">{activeGene.superBaseHex}</div>
+                        </div>
+                      </label>
+                      <label className="flex items-center gap-2 p-2 rounded-lg bg-[#17121C] border border-[#A97FE8]/25">
+                        <input
+                          type="color"
+                          value={activeGene.superPatternHex}
+                          onChange={(e) => updateActiveGene({ superPatternHex: e.target.value })}
+                          className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[11px] text-[#EFE6FA] truncate">2× Pattern</div>
+                          <div className="font-mono-code text-[9px] text-[#B6A1CC]">{activeGene.superPatternHex}</div>
+                        </div>
+                      </label>
+                    </div>
+                  </div>
                 )}
+              </div>
+
+              {/* Multi-Color Field Splits (Up to 4 Colors) */}
+              <div className="rounded-xl bg-[#1A1511] border border-[#D8BC87]/18 p-3 space-y-2.5 text-xs">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                  Multi-Color Field Splits (Up to 4 Colors)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <EditableSlider
+                    label="Pattern Split (0 = off, 0.5 = half)"
+                    value={activeGene.paramOverrides.patternSplitThreshold ?? 0.0}
+                    min={0.0}
+                    max={1.0}
+                    step={0.02}
+                    compact
+                    onChange={(next) =>
+                      updateActiveGene({
+                        paramOverrides: { ...activeGene.paramOverrides, patternSplitThreshold: next },
+                      })
+                    }
+                  />
+                  <label className="flex items-center gap-2.5 p-2 rounded-lg bg-[#14110E] border border-[#D8BC87]/18">
+                    <input
+                      type="color"
+                      value={activeGene.accentHex}
+                      onChange={(e) => updateActiveGene({ accentHex: e.target.value })}
+                      className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#E6DAC8] truncate">3rd Color (Pattern Core)</div>
+                      <div className="font-mono-code text-[9px] text-[#9E8F7B]">{activeGene.accentHex}</div>
+                    </div>
+                  </label>
+
+                  <EditableSlider
+                    label="Base Split (0 = off, 0.5 = half)"
+                    value={activeGene.paramOverrides.baseSplitThreshold ?? 0.0}
+                    min={0.0}
+                    max={1.0}
+                    step={0.02}
+                    compact
+                    onChange={(next) =>
+                      updateActiveGene({
+                        paramOverrides: { ...activeGene.paramOverrides, baseSplitThreshold: next },
+                      })
+                    }
+                  />
+                  <label className="flex items-center gap-2.5 p-2 rounded-lg bg-[#14110E] border border-[#D8BC87]/18">
+                    <input
+                      type="color"
+                      value={activeGene.baseAccentHex}
+                      onChange={(e) => updateActiveGene({ baseAccentHex: e.target.value })}
+                      className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#E6DAC8] truncate">4th Color (Base Core)</div>
+                      <div className="font-mono-code text-[9px] text-[#9E8F7B]">{activeGene.baseAccentHex}</div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* Dermal Chromatophore (DCU) Color Handlers */}
+              <div className="rounded-xl bg-[#1A1511] border border-[#D8BC87]/18 p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                    Dermal Chromatophore (DCU) Handlers
+                  </span>
+                  {activeGene.dcuFilter && (
+                    <button
+                      type="button"
+                      onClick={() => updateActiveGene({ dcuFilter: undefined })}
+                      className="text-[10px] text-[#E0A490] hover:text-[#F8C8B8] cursor-pointer"
+                    >
+                      Reset DCU
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <EditableSlider
+                    label="Melanin (black, brown) Scale"
+                    value={activeGene.dcuFilter?.melaninScale ?? 1.0}
+                    min={0}
+                    max={2.0}
+                    step={0.05}
+                    compact
+                    onChange={(next) =>
+                      updateActiveGene({
+                        dcuFilter: { ...(activeGene.dcuFilter ?? {}), melaninScale: next },
+                      })
+                    }
+                  />
+                  <EditableSlider
+                    label="Xanthophore (yellow, gold) Scale"
+                    value={activeGene.dcuFilter?.xanthoScale ?? 1.0}
+                    min={0}
+                    max={2.0}
+                    step={0.05}
+                    compact
+                    onChange={(next) =>
+                      updateActiveGene({
+                        dcuFilter: { ...(activeGene.dcuFilter ?? {}), xanthoScale: next },
+                      })
+                    }
+                  />
+                  <EditableSlider
+                    label="Erythrophore (red, orange) Scale"
+                    value={activeGene.dcuFilter?.erythroScale ?? 1.0}
+                    min={0}
+                    max={2.0}
+                    step={0.05}
+                    compact
+                    onChange={(next) =>
+                      updateActiveGene({
+                        dcuFilter: { ...(activeGene.dcuFilter ?? {}), erythroScale: next },
+                      })
+                    }
+                  />
+                  <EditableSlider
+                    label="Iridophore (blue, cyan, violet) Scale"
+                    value={activeGene.dcuFilter?.iridoScale ?? 1.0}
+                    min={0}
+                    max={2.0}
+                    step={0.05}
+                    compact
+                    onChange={(next) =>
+                      updateActiveGene({
+                        dcuFilter: { ...(activeGene.dcuFilter ?? {}), iridoScale: next },
+                      })
+                    }
+                  />
+                  <EditableSlider
+                    label="Leucophore (white, brightness) Lift"
+                    value={activeGene.dcuFilter?.leucoLift ?? 0.0}
+                    min={-0.5}
+                    max={0.6}
+                    step={0.02}
+                    compact
+                    onChange={(next) =>
+                      updateActiveGene({
+                        dcuFilter: { ...(activeGene.dcuFilter ?? {}), leucoLift: next },
+                      })
+                    }
+                  />
+                </div>
               </div>
 
               {/* Field Primitive, Op, & Sliders */}
@@ -2675,12 +2914,148 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                 </div>
               </div>
 
-              {/* Extra Composable Math Field Layers (Stack up to 3 math layers per gene) */}
+              {/* Math & Field Tuning Sliders (Continuous SkinFieldParams — matches Dev Gene Editor) */}
+              <div className="rounded-xl bg-[#1A1511] border border-[#D8BC87]/18 overflow-hidden text-xs">
+                <button
+                  type="button"
+                  onClick={() => setMathTuningOpen((prev) => !prev)}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2 bg-[#221C16] hover:bg-[#2A221B] text-xs font-semibold text-[#E8D5B0] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#D9A754]" aria-hidden="true" />
+                    <span>Math &amp; Field Tuning (Shape, Dorsal, Peak Inversion, Bleeding, Speckling)</span>
+                  </span>
+                  {mathTuningOpen ? (
+                    <ChevronUp className="w-4 h-4 text-[#B3A490]" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-[#B3A490]" aria-hidden="true" />
+                  )}
+                </button>
+                {mathTuningOpen && (
+                  <div className="p-3 space-y-3">
+                    {STUDIO_MATH_GROUPS.map((group) => (
+                      <div
+                        key={group.title}
+                        className="rounded-lg bg-[#16120E] border border-[#D8BC87]/14 p-2.5 space-y-2"
+                      >
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
+                          {group.title}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                          {group.sliders.map((s) => {
+                            const val = activeGene.paramOverrides[s.key] ?? s.defaultVal;
+                            return (
+                              <EditableSlider
+                                key={s.key}
+                                label={s.label}
+                                value={val}
+                                min={s.min}
+                                max={s.max}
+                                step={s.step}
+                                decimals={
+                                  s.key === 'peakInvertFeather' || s.key === 'edgeSoftness' ? 3 : undefined
+                                }
+                                compact
+                                accentClass="accent-[#D9A754]"
+                                onChange={(next) =>
+                                  updateActiveGene({
+                                    paramOverrides: {
+                                      ...activeGene.paramOverrides,
+                                      [s.key]: next,
+                                    },
+                                  })
+                                }
+                              />
+                            );
+                          })}
+                        </div>
+                        {group.title.startsWith('Dorsal') && (
+                          <div className="pt-1">
+                            <label className="inline-flex items-center gap-2 text-[11px] text-[#B3A490]">
+                              <span>Dorsal Region</span>
+                              <select
+                                value={activeGene.paramOverrides.dorsalBiasRegion ?? 'all'}
+                                onChange={(e) =>
+                                  updateActiveGene({
+                                    paramOverrides: {
+                                      ...activeGene.paramOverrides,
+                                      dorsalBiasRegion: e.target.value as DorsalBiasRegion,
+                                    },
+                                  })
+                                }
+                                className="px-2 py-1 rounded bg-[#14110E] border border-[#D8BC87]/25 text-[11px] text-[#F5EFE4]"
+                              >
+                                <option value="all">All Spine</option>
+                                <option value="head">Head / Neck</option>
+                                <option value="central">Central Body</option>
+                                <option value="tail">Tail</option>
+                              </select>
+                            </label>
+                          </div>
+                        )}
+                        {group.title.startsWith('Surface') && (() => {
+                          const rawSc = activeGene.speckleColor || 'primary';
+                          const isCustomHex = rawSc.startsWith('#');
+                          const selectVal = isCustomHex ? 'custom' : rawSc;
+                          return (
+                            <div className="flex flex-wrap items-center gap-3 pt-1">
+                              <label className="flex-1 min-w-[180px] space-y-1">
+                                <span className="text-[11px] text-[#B3A490]">Speckle Color</span>
+                                <select
+                                  value={selectVal}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    updateActiveGene({
+                                      speckleColor: val === 'custom' ? (isCustomHex ? rawSc : '#1C1513') : val,
+                                    });
+                                  }}
+                                  className="w-full px-2 py-1 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 text-[11px] text-[#F5EFE4]"
+                                >
+                                  <option value="primary">Pattern Color</option>
+                                  <option value="base">Base Color</option>
+                                  <option value="secondary">Secondary / Blush</option>
+                                  <option value="accent">3rd Color (Pattern Core)</option>
+                                  <option value="baseAccent">4th Color (Base Core)</option>
+                                  <option value="outline">Outline</option>
+                                  <option value="custom">Custom Color...</option>
+                                </select>
+                              </label>
+                              {isCustomHex && (
+                                <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 mt-4">
+                                  <input
+                                    type="color"
+                                    value={rawSc}
+                                    onChange={(e) => updateActiveGene({ speckleColor: e.target.value })}
+                                    className="w-6 h-6 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                                  />
+                                  <span className="font-mono-code text-[10px] text-[#E6DAC8]">{rawSc}</span>
+                                </label>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    ))}
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => updateActiveGene({ paramOverrides: { coverage: 0.44 } })}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#2B241D] hover:bg-[#382F26] text-[10px] text-[#D8CEBE] cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        <span>Reset Math Defaults</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Optional: Extra Composable Math Field Layers (Stack up to 3 math layers per gene) */}
               <div className="rounded-xl bg-[#1A1511] border border-[#D8BC87]/18 p-3 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-[#E8D5B0]">
                     <Layers className="w-3.5 h-3.5 text-[#7AE0D4]" aria-hidden="true" />
-                    <span>Composable Math Layers ({1 + activeGene.extraLayers.length}/3)</span>
+                    <span>Optional · Composable Math Layers ({1 + activeGene.extraLayers.length}/3)</span>
                   </span>
                   {activeGene.extraLayers.length < 2 && (
                     <button
@@ -2806,92 +3181,6 @@ export function ModPacksModal({ onClose, onPacksChanged }: ModPacksModalProps) {
                         </div>
                       );
                     })}
-                  </div>
-                )}
-              </div>
-
-              {/* Math & Field Tuning Sliders (Continuous SkinFieldParams) */}
-              <div className="rounded-xl bg-[#1A1511] border border-[#D8BC87]/18 overflow-hidden text-xs">
-                <button
-                  type="button"
-                  onClick={() => setMathTuningOpen((prev) => !prev)}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2 bg-[#221C16] hover:bg-[#2A221B] text-xs font-semibold text-[#E8D5B0] cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#D9A754]" aria-hidden="true" />
-                    <span>Math &amp; Field Tuning (Coverage, Edge, Warp, Symmetry…)</span>
-                  </span>
-                  {mathTuningOpen ? (
-                    <ChevronUp className="w-4 h-4 text-[#B3A490]" aria-hidden="true" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4 text-[#B3A490]" aria-hidden="true" />
-                  )}
-                </button>
-                {mathTuningOpen && (
-                  <div className="p-3 space-y-3">
-                    {STUDIO_MATH_GROUPS.map((group) => (
-                      <div key={group.title} className="space-y-1.5">
-                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9E8F7B]">
-                          {group.title}
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                          {group.sliders.map((s) => {
-                            const val = activeGene.paramOverrides[s.key] ?? s.defaultVal;
-                            return (
-                              <EditableSlider
-                                key={s.key}
-                                label={s.label}
-                                value={val}
-                                min={s.min}
-                                max={s.max}
-                                step={s.step}
-                                decimals={s.key === 'peakInvertFeather' ? 3 : undefined}
-                                compact
-                                accentClass="accent-[#D9A754]"
-                                onChange={(next) =>
-                                  updateActiveGene({
-                                    paramOverrides: {
-                                      ...activeGene.paramOverrides,
-                                      [s.key]: next,
-                                    },
-                                  })
-                                }
-                              />
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-[11px] text-[#B3A490]">
-                        <span>Dorsal Bias Region</span>
-                        <select
-                          value={activeGene.paramOverrides.dorsalBiasRegion ?? 'all'}
-                          onChange={(e) =>
-                            updateActiveGene({
-                              paramOverrides: {
-                                ...activeGene.paramOverrides,
-                                dorsalBiasRegion: e.target.value as DorsalBiasRegion,
-                              },
-                            })
-                          }
-                          className="px-2 py-1 rounded bg-[#14110E] border border-[#D8BC87]/25 text-[11px] text-[#F5EFE4]"
-                        >
-                          <option value="all">All Spine</option>
-                          <option value="head">Head / Neck</option>
-                          <option value="central">Central Body</option>
-                          <option value="tail">Tail</option>
-                        </select>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => updateActiveGene({ paramOverrides: { coverage: 0.44 } })}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#2B241D] hover:bg-[#382F26] text-[10px] text-[#D8CEBE] cursor-pointer"
-                      >
-                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                        <span>Reset Math Defaults</span>
-                      </button>
-                    </div>
                   </div>
                 )}
               </div>

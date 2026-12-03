@@ -1223,42 +1223,52 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
-                {(
-                  [
-                    { key: 'base', label: '1× Base', value: effectivePal1x.base },
-                    { key: 'patternPrimary', label: '1× Pattern', value: effectivePal1x.patternPrimary },
-                    {
-                      key: 'patternSecondary',
-                      label: '1× Highlight',
-                      value: effectivePal1x.patternSecondary ?? effectivePal1x.base,
-                    },
-                    { key: 'belly', label: 'Belly', value: effectivePal1x.belly ?? '#F3EAD8' },
-                    { key: 'outline', label: 'Outline', value: effectivePal1x.outline ?? '#1F1711' },
-                    { key: 'eyeIris', label: 'Eye Iris', value: effectivePal1x.eyeIris ?? '#7C5D3B' },
-                  ] as const
-                ).map((sw) => (
-                  <label
-                    key={sw.key}
-                    className="flex items-center gap-2 p-2 rounded-lg bg-[#1A1511] border border-[#D8BC87]/18"
-                  >
-                    <input
-                      type="color"
-                      value={sw.value}
-                      onChange={(e) => updatePalette('palette1x', { [sw.key]: e.target.value })}
-                      className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-[11px] text-[#E6DAC8] truncate">{sw.label}</div>
-                      <div className="font-mono-code text-[9px] text-[#9E8F7B]">{sw.value}</div>
-                    </div>
-                  </label>
-                ))}
+              {/* 1× Visual Colors Card */}
+              <div className="rounded-lg bg-[#1A1612] border border-[#56B8B0]/30 p-3 space-y-2">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#8BE3DA]">
+                  <span className="px-1.5 py-0.5 rounded bg-[#1B3332] border border-[#56B8B0]/35">1×</span>
+                  <span>Single-Copy Colors</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+                  {(
+                    [
+                      { key: 'base', label: '1× Base', value: effectivePal1x.base },
+                      { key: 'patternPrimary', label: '1× Pattern', value: effectivePal1x.patternPrimary },
+                      {
+                        key: 'patternSecondary',
+                        label: '1× Highlight',
+                        value: effectivePal1x.patternSecondary ?? effectivePal1x.base,
+                      },
+                      { key: 'belly', label: 'Belly', value: effectivePal1x.belly ?? '#F3EAD8' },
+                      { key: 'outline', label: 'Outline', value: effectivePal1x.outline ?? '#1F1711' },
+                      { key: 'eyeIris', label: 'Eye Iris', value: effectivePal1x.eyeIris ?? '#7C5D3B' },
+                    ] as const
+                  ).map((sw) => (
+                    <label
+                      key={sw.key}
+                      className="flex items-center gap-2 p-2 rounded-lg bg-[#14110E] border border-[#D8BC87]/18"
+                    >
+                      <input
+                        type="color"
+                        value={sw.value}
+                        onChange={(e) => updatePalette('palette1x', { [sw.key]: e.target.value })}
+                        className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-[#E6DAC8] truncate">{sw.label}</div>
+                        <div className="font-mono-code text-[9px] text-[#9E8F7B]">{sw.value}</div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
               </div>
 
               {activeDef.mode === 'codominant' && (
-                <div className="pt-2 border-t border-[#D8BC87]/12 space-y-2">
-                  <div className="text-[11px] font-medium text-[#DFC086]">Super (2×) Colors</div>
+                <div className="rounded-lg bg-[#211A28] border border-[#A97FE8]/40 p-3 space-y-2">
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#DEC2FF]">
+                    <span className="px-1.5 py-0.5 rounded bg-[#362449] border border-[#A97FE8]/45">✦ 2× SUPER</span>
+                    <span>Super Form Colors</span>
+                  </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-xs">
                     {(
                       [
@@ -1275,7 +1285,7 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                     ).map((sw) => (
                       <label
                         key={sw.key}
-                        className="flex items-center gap-2 p-2 rounded-lg bg-[#1A1511] border border-[#D8BC87]/18"
+                        className="flex items-center gap-2 p-2 rounded-lg bg-[#17121C] border border-[#A97FE8]/25"
                       >
                         <input
                           type="color"
@@ -1284,8 +1294,8 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                           className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
                         />
                         <div className="min-w-0">
-                          <div className="text-[11px] text-[#E6DAC8] truncate">{sw.label}</div>
-                          <div className="font-mono-code text-[9px] text-[#9E8F7B]">{sw.value}</div>
+                          <div className="text-[11px] text-[#EFE6FA] truncate">{sw.label}</div>
+                          <div className="font-mono-code text-[9px] text-[#B6A1CC]">{sw.value}</div>
                         </div>
                       </label>
                     ))}
@@ -1921,19 +1931,20 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
               </div>
 
               {activeDef.mode === 'codominant' && (
-                <div className="pt-2 border-t border-[#D8BC87]/12 space-y-2.5 text-xs">
-                  <div className="text-[11px] font-medium text-[#DFC086]">
-                    Super (2×) Pattern Field
+                <div className="rounded-lg bg-[#211A28] border border-[#A97FE8]/40 p-3 space-y-2.5 text-xs">
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#DEC2FF]">
+                    <span className="px-1.5 py-0.5 rounded bg-[#362449] border border-[#A97FE8]/45">✦ 2× SUPER</span>
+                    <span>Super Form Pattern Field</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                     <label className="space-y-1">
-                      <span className="text-[#B3A490]">2× Field</span>
+                      <span className="text-[#C8B8DC]">2× Field</span>
                       <select
                         value={effectiveField2x.field}
                         onChange={(e) =>
                           updateField('field2x', { field: e.target.value as SkinFieldPrimitiveId })
                         }
-                        className="w-full px-2 py-1.5 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 text-[#F5EFE4]"
+                        className="w-full px-2 py-1.5 rounded-lg bg-[#17121C] border border-[#A97FE8]/30 text-[#F5EFE4]"
                       >
                         {FIELD_PRIMITIVES.map((p) => (
                           <option key={p.id} value={p.id}>
@@ -1943,13 +1954,13 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                       </select>
                     </label>
                     <label className="space-y-1">
-                      <span className="text-[#B3A490]">2× Operator</span>
+                      <span className="text-[#C8B8DC]">2× Operator</span>
                       <select
                         value={effectiveField2x.operation}
                         onChange={(e) =>
                           updateField('field2x', { operation: e.target.value as FieldOperation })
                         }
-                        className="w-full px-2 py-1.5 rounded-lg bg-[#14110E] border border-[#D8BC87]/25 text-[#F5EFE4]"
+                        className="w-full px-2 py-1.5 rounded-lg bg-[#17121C] border border-[#A97FE8]/30 text-[#F5EFE4]"
                       >
                         {FIELD_OPS.map((op) => (
                           <option key={op} value={op}>
@@ -1958,44 +1969,24 @@ export function DevGeneEditorModal({ onClose, onGenesSaved }: DevGeneEditorModal
                         ))}
                       </select>
                     </label>
-                    <label className="space-y-1">
-                      <div className="flex justify-between">
-                        <span className="text-[#B3A490]">2× Strength</span>
-                        <span className="font-mono-code text-[#DFC086]">
-                          {effectiveField2x.strength.toFixed(2)}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0.1}
-                        max={1.2}
-                        step={0.05}
-                        value={effectiveField2x.strength}
-                        onChange={(e) =>
-                          updateField('field2x', { strength: parseFloat(e.target.value) })
-                        }
-                        className="w-full accent-[#56B8B0]"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <div className="flex justify-between">
-                        <span className="text-[#B3A490]">2× Frequency</span>
-                        <span className="font-mono-code text-[#DFC086]">
-                          {(effectiveField2x.frequency ?? 1).toFixed(2)}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0.5}
-                        max={2.4}
-                        step={0.05}
-                        value={effectiveField2x.frequency ?? 1}
-                        onChange={(e) =>
-                          updateField('field2x', { frequency: parseFloat(e.target.value) })
-                        }
-                        className="w-full accent-[#56B8B0]"
-                      />
-                    </label>
+                    <EditableSlider
+                      label="2× Strength"
+                      value={effectiveField2x.strength}
+                      min={0.1}
+                      max={1.2}
+                      step={0.05}
+                      accentClass="accent-[#A97FE8]"
+                      onChange={(next) => updateField('field2x', { strength: next })}
+                    />
+                    <EditableSlider
+                      label="2× Frequency"
+                      value={effectiveField2x.frequency ?? 1}
+                      min={0.5}
+                      max={2.4}
+                      step={0.05}
+                      accentClass="accent-[#A97FE8]"
+                      onChange={(next) => updateField('field2x', { frequency: next })}
+                    />
                   </div>
                 </div>
               )}

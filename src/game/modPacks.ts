@@ -72,6 +72,8 @@ export interface ModPaletteSpec {
   patternPrimary: string;
   patternSecondary?: string;
   accentColor?: string;
+  baseAccentColor?: string;
+  speckleColor?: string;
   belly?: string;
   outline?: string;
   eyeIris?: string;
@@ -80,6 +82,14 @@ export interface ModPaletteSpec {
   bodyOpacity?: number;
   /** Blend weight against other active color genes in [0.2, 1.0] */
   pigmentWeight?: number;
+  /** Optional Dermal Chromatophore Unit (DCU) biological filter multipliers */
+  dcuFilter?: {
+    melaninScale?: number;
+    xanthoScale?: number;
+    erythroScale?: number;
+    iridoScale?: number;
+    leucoLift?: number;
+  };
 }
 
 export interface ModFieldLayerSpec {
@@ -224,31 +234,73 @@ function validatePalette(
   if (typeof obj.patternPrimary !== 'string' || !HEX_COLOR_RE.test(obj.patternPrimary)) {
     errors.push(`${path}.patternPrimary must be a 6-digit hex color.`);
   }
-  const optHexFields = ['patternSecondary', 'accentColor', 'belly', 'outline', 'eyeIris'] as const;
+  const optHexFields = [
+    'patternSecondary',
+    'accentColor',
+    'baseAccentColor',
+    'belly',
+    'outline',
+    'eyeIris',
+    'headBlush',
+  ] as const;
   for (const k of optHexFields) {
     if (obj[k] !== undefined && (typeof obj[k] !== 'string' || !HEX_COLOR_RE.test(obj[k]))) {
       errors.push(`${path}.${k} must be a 6-digit hex color when provided.`);
     }
   }
+  const SPECKLE_KEYS = new Set(['primary', 'base', 'secondary', 'accent', 'baseAccent', 'outline']);
+  if (
+    obj.speckleColor !== undefined &&
+    (typeof obj.speckleColor !== 'string' ||
+      (!SPECKLE_KEYS.has(obj.speckleColor) && !HEX_COLOR_RE.test(obj.speckleColor)))
+  ) {
+    errors.push(`${path}.speckleColor must be a morph color key or 6-digit hex color.`);
+  }
   const bodyOpacity =
     typeof obj.bodyOpacity === 'number' && Number.isFinite(obj.bodyOpacity)
-      ? clamp(obj.bodyOpacity, 0.45, 1)
+      ? clamp(obj.bodyOpacity, 0.28, 1)
       : undefined;
   const pigmentWeight =
     typeof obj.pigmentWeight === 'number' && Number.isFinite(obj.pigmentWeight)
       ? clamp(obj.pigmentWeight, 0.2, 1)
       : undefined;
 
+  let dcuFilter: ModPaletteSpec['dcuFilter'];
+  if (obj.dcuFilter && typeof obj.dcuFilter === 'object') {
+    const df = obj.dcuFilter as Record<string, unknown>;
+    const nextDcu: NonNullable<ModPaletteSpec['dcuFilter']> = {};
+    if (typeof df.melaninScale === 'number' && Number.isFinite(df.melaninScale)) {
+      nextDcu.melaninScale = clamp(df.melaninScale, 0, 2.5);
+    }
+    if (typeof df.xanthoScale === 'number' && Number.isFinite(df.xanthoScale)) {
+      nextDcu.xanthoScale = clamp(df.xanthoScale, 0, 2.5);
+    }
+    if (typeof df.erythroScale === 'number' && Number.isFinite(df.erythroScale)) {
+      nextDcu.erythroScale = clamp(df.erythroScale, 0, 2.5);
+    }
+    if (typeof df.iridoScale === 'number' && Number.isFinite(df.iridoScale)) {
+      nextDcu.iridoScale = clamp(df.iridoScale, 0, 2.5);
+    }
+    if (typeof df.leucoLift === 'number' && Number.isFinite(df.leucoLift)) {
+      nextDcu.leucoLift = clamp(df.leucoLift, -0.6, 0.8);
+    }
+    if (Object.keys(nextDcu).length > 0) dcuFilter = nextDcu;
+  }
+
   return {
     base: typeof obj.base === 'string' ? obj.base : '#8C7456',
     patternPrimary: typeof obj.patternPrimary === 'string' ? obj.patternPrimary : '#2A211A',
     ...(typeof obj.patternSecondary === 'string' ? { patternSecondary: obj.patternSecondary } : {}),
     ...(typeof obj.accentColor === 'string' ? { accentColor: obj.accentColor } : {}),
+    ...(typeof obj.baseAccentColor === 'string' ? { baseAccentColor: obj.baseAccentColor } : {}),
+    ...(typeof obj.speckleColor === 'string' ? { speckleColor: obj.speckleColor } : {}),
     ...(typeof obj.belly === 'string' ? { belly: obj.belly } : {}),
     ...(typeof obj.outline === 'string' ? { outline: obj.outline } : {}),
     ...(typeof obj.eyeIris === 'string' ? { eyeIris: obj.eyeIris } : {}),
+    ...(typeof obj.headBlush === 'string' ? { headBlush: obj.headBlush } : {}),
     ...(bodyOpacity !== undefined ? { bodyOpacity } : {}),
     ...(pigmentWeight !== undefined ? { pigmentWeight } : {}),
+    ...(dcuFilter ? { dcuFilter } : {}),
   };
 }
 
@@ -290,8 +342,10 @@ function validateField(
   const sanitizedOverrides: Partial<SkinFieldParams> = {};
   if (obj.paramOverrides && typeof obj.paramOverrides === 'object') {
     for (const [k, v] of Object.entries(obj.paramOverrides as Record<string, unknown>)) {
-      if (typeof v === 'number' && Number.isFinite(v)) {
-        (sanitizedOverrides as Record<string, number>)[k] = clamp(v, -1, 3);
+      if (k === 'dorsalBiasRegion' && (v === 'all' || v === 'head' || v === 'central' || v === 'tail')) {
+        sanitizedOverrides.dorsalBiasRegion = v;
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        (sanitizedOverrides as Record<string, number>)[k] = clamp(v, -2, 6);
       }
     }
   }

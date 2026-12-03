@@ -1890,11 +1890,27 @@ function derivePalette(
       if (pal.accentColor) {
         accentColor = accentColor ? mixHex(accentColor, pal.accentColor, 0.55) : pal.accentColor;
       }
+      if (pal.baseAccentColor) {
+        baseAccentColor = baseAccentColor
+          ? mixHex(baseAccentColor, pal.baseAccentColor, 0.55)
+          : pal.baseAccentColor;
+      }
+      if (pal.speckleColor) {
+        speckleColor = pal.speckleColor;
+      }
       if (pal.belly) belly = mixHex(belly, pal.belly, w * 0.8);
       if (pal.outline) outline = mixHex(outline, pal.outline, w * 0.75);
       if (pal.eyeIris) eyeIris = mixHex(eyeIris, pal.eyeIris, w * 0.8);
       if (typeof pal.bodyOpacity === 'number' && pal.bodyOpacity < bodyOpacity) {
-        bodyOpacity = clamp(pal.bodyOpacity, 0.45, 1);
+        bodyOpacity = clamp(pal.bodyOpacity, 0.28, 1);
+      }
+      if (pal.dcuFilter) {
+        base = applyCustomDcuFilter(base, pal.dcuFilter);
+        patternPrimary = applyCustomDcuFilter(patternPrimary, pal.dcuFilter);
+        patternSecondary = applyCustomDcuFilter(patternSecondary, pal.dcuFilter);
+        headBlush = applyCustomDcuFilter(headBlush, pal.dcuFilter);
+        if (accentColor) accentColor = applyCustomDcuFilter(accentColor, pal.dcuFilter);
+        if (baseAccentColor) baseAccentColor = applyCustomDcuFilter(baseAccentColor, pal.dcuFilter);
       }
       pigmentVoices.push({ hex: pal.base, weight: w });
     }
@@ -3175,22 +3191,40 @@ export function deriveSkinPhenotypeSpec(
         const po = fieldSpec.paramOverrides;
         if (typeof po.coverage === 'number') params.coverage = params.coverage * 0.35 + po.coverage * 0.65;
         if (typeof po.frequency === 'number') params.frequency = params.frequency * 0.35 + po.frequency * 0.65;
+        if (typeof po.frequencyU === 'number') params.frequencyU = po.frequencyU;
+        if (typeof po.frequencyV === 'number') params.frequencyV = po.frequencyV;
         if (typeof po.aspectRatio === 'number') params.aspectRatio = params.aspectRatio * 0.35 + po.aspectRatio * 0.65;
         if (typeof po.edgeSoftness === 'number') params.edgeSoftness = params.edgeSoftness * 0.3 + po.edgeSoftness * 0.7;
         if (typeof po.dorsalBias === 'number') {
           params.dorsalBias = Math.abs(po.dorsalBias) > Math.abs(params.dorsalBias) ? po.dorsalBias : params.dorsalBias;
         }
+        if (typeof po.dorsalStripe === 'number') params.dorsalStripe = Math.max(params.dorsalStripe, po.dorsalStripe);
+        if (typeof po.flankClear === 'number') params.flankClear = Math.max(params.flankClear, po.flankClear);
+        if (typeof po.dorsalRails === 'number') params.dorsalRails = Math.max(params.dorsalRails, po.dorsalRails);
+        if (typeof po.dorsalBeading === 'number') params.dorsalBeading = Math.max(params.dorsalBeading, po.dorsalBeading);
         if (po.dorsalBiasRegion) params.dorsalBiasRegion = po.dorsalBiasRegion;
         if (typeof po.symmetry === 'number') params.symmetry = Math.max(params.symmetry, po.symmetry);
+        if (typeof po.seedMobility === 'number') params.seedMobility = Math.max(params.seedMobility, po.seedMobility);
+        if (typeof po.cellConnectivity === 'number') {
+          params.cellConnectivity = Math.max(params.cellConnectivity, po.cellConnectivity);
+        }
         if (typeof po.warpStrength === 'number') params.warpStrength = Math.max(params.warpStrength, po.warpStrength);
         if (typeof po.blush === 'number') params.blush = Math.max(params.blush, po.blush);
         if (typeof po.flankFlame === 'number') params.flankFlame = Math.max(params.flankFlame, po.flankFlame);
         if (typeof po.speckleAmount === 'number') params.speckleAmount = Math.max(params.speckleAmount, po.speckleAmount);
+        if (typeof po.speckleSizeMin === 'number') params.speckleSizeMin = po.speckleSizeMin;
+        if (typeof po.speckleSizeMax === 'number') params.speckleSizeMax = po.speckleSizeMax;
         if (typeof po.calicoRise === 'number') params.calicoRise = Math.max(params.calicoRise, po.calicoRise);
         if (typeof po.piebaldAmount === 'number') params.piebaldAmount = Math.max(params.piebaldAmount, po.piebaldAmount);
         if (typeof po.scaleRelief === 'number') params.scaleRelief = Math.max(params.scaleRelief, po.scaleRelief);
         if (typeof po.accentBandStrength === 'number') {
           params.accentBandStrength = Math.max(params.accentBandStrength, po.accentBandStrength);
+        }
+        if (typeof po.patternSplitThreshold === 'number' && po.patternSplitThreshold > 0.005) {
+          params.patternSplitThreshold = Math.max(params.patternSplitThreshold, po.patternSplitThreshold);
+        }
+        if (typeof po.baseSplitThreshold === 'number' && po.baseSplitThreshold > 0.005) {
+          params.baseSplitThreshold = Math.max(params.baseSplitThreshold, po.baseSplitThreshold);
         }
         if (typeof po.peakInvertThreshold === 'number') {
           params.peakInvertThreshold = po.peakInvertThreshold;
