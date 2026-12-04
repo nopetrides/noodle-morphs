@@ -25,6 +25,16 @@ export interface TerrariumSettings {
   /** Deterministic PRNG seed for chip placement */
   chipSeed: number;
 
+  // --- Loose Nudgeable Top-Layer Chips (Zero-Physics Grass-Shader Style) ---
+  /** Number of interactive top-layer surface chips (0 .. 180; 0 disables) */
+  looseChipCount: number;
+  /** Max outward displacement in logical px when brushed by a snake (4 .. 44) */
+  loosePushDistance: number;
+  /** Max rotational twist in radians when brushed (0 .. 1.5) */
+  looseSpinStrength: number;
+  /** Return-to-home spring speed (0 = stays settled where brushed, >0 = gently springs back) */
+  looseReturnSpeed: number;
+
   // --- 1-Pass Basking Lamp & Ambient Lighting ---
   /** Basking lamp center X in [0.05, 0.95] */
   lampX: number;
@@ -60,6 +70,11 @@ export const DEFAULT_TERRARIUM_SETTINGS: TerrariumSettings = {
   grainStrength: 0.9,
   shadowOpacity: 0.24,
   chipSeed: 136,
+
+  looseChipCount: 75,
+  loosePushDistance: 18,
+  looseSpinStrength: 0.55,
+  looseReturnSpeed: 0.35,
 
   lampX: 0.18,
   lampY: 0.3,
@@ -352,4 +367,341 @@ export function buildTerrariumLightingStyles(
     multiplyBackground: `radial-gradient(ellipse at 50% 45%, ${nightCol} 32%, ${nightEdge} 100%)`,
     screenBackground: null,
   };
+}
+
+// ============================================================================
+// Loose Nudgeable Top-Layer Chips (Zero-Physics Grass-Shader Style)
+// ============================================================================
+
+export interface LooseChipExcludeEllipse {
+  x: number;
+  y: number;
+  rx: number;
+  ry: number;
+}
+
+export interface LooseChipSprite {
+  canvas: HTMLCanvasElement;
+  logicalW: number;
+  logicalH: number;
+  halfLen: number;
+}
+
+export interface LooseWoodChip {
+  hx: number;
+  hy: number;
+  homeAngle: number;
+  dx: number;
+  dy: number;
+  dAngle: number;
+  spriteIndex: number;
+  scale: number;
+}
+
+export interface LooseChipField {
+  sprites: LooseChipSprite[];
+  chips: LooseWoodChip[];
+  width: number;
+  height: number;
+}
+
+export interface LooseChipSpineSource {
+  points: ReadonlyArray<{ x: number; y: number; radius: number }>;
+}
+
+const LOOSE_SPRITE_VARIANTS = 6;
+
+function buildLooseChipSprites(settings: TerrariumSettings): LooseChipSprite[] {
+  if (typeof document === 'undefined') return [];
+  const rng = makeRng((settings.chipSeed || 42) + 7919);
+  const darkRgb = hexToRgb(settings.chipDarkHex);
+  const midRgb = hexToRgb(settings.chipMidHex);
+  const lightRgb = hexToRgb(settings.chipLightHex);
+  const minLen = Math.max(5, Math.min(settings.chipSizeMin, settings.chipSizeMax));
+  const maxLen = Math.max(minLen + 1, Math.max(settings.chipSizeMin, settings.chipSizeMax));
+  const aspect = clamp(settings.chipAspect, 1.0, 4.5);
+  const grain = clamp(settings.grainStrength, 0, 1);
+  const shadowOp = clamp(settings.shadowOpacity, 0, 0.9);
+  const spriteDpr = 2;
+
+  const sprites: LooseChipSprite[] = [];
+  for (let i = 0; i < LOOSE_SPRITE_VARIANTS; i++) {
+    const len = minLen + ((i + 0.5) / LOOSE_SPRITE_VARIANTS) * (maxLen - minLen);
+    const wid = Math.max(3.6, (len / aspect) * (0.82 + rng() * 0.36));
+    const skewA = (rng() - 0.5) * 1.2;
+    const skewB = (rng() - 0.5) * 1.2;
+    const notch = (rng() - 0.5) * 0.7;
+
+    // Slight top-layer brightness bias so loose surface chips read crisply over the baked bed
+    const tColor = clamp(0.45 + (rng() - 0.25) * 0.55, 0, 1);
+    const chipFill =
+      tColor < 0.5
+        ? mixRgbStr(darkRgb, midRgb, tColor * 2)
+        : mixRgbStr(midRgb, lightRgb, (tColor - 0.5) * 2);
+
+    const pad = 8;
+    const logicalW = Math.ceil(len + pad * 2);
+    const logicalH = Math.ceil(wid + pad * 2);
+    const canvas = document.createElement('canvas');
+    canvas.width = logicalW * spriteDpr;
+    canvas.height = logicalH * spriteDpr;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.setTransform(spriteDpr, 0, 0, spriteDpr, (logicalW * spriteDpr) * 0.5, (logicalH * spriteDpr) * 0.5);
+
+      if (shadowOp > 0.01) {
+        ctx.save();
+        ctx.translate(1.5, 2.2);
+        traceWoodChipPath(ctx, len * 1.03, wid * 1.05, skewA, skewB, notch);
+        ctx.fillStyle = `rgba(8, 5, 3, ${(shadowOp * 1.15).toFixed(3)})`;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      traceWoodChipPath(ctx, len, wid, skewA, skewB, notch);
+      ctx.fillStyle = chipFill;
+      ctx.fill();
+
+      ctx.strokeStyle = mixRgbStr(lightRgb, [255, 240, 215], 0.3, 0.3);
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+
+      if (grain > 0.02 && wid >= 4.2) {
+        const lines = wid > 10 ? 3 : 2;
+        ctx.strokeStyle = mixRgbStr(darkRgb, [18, 11, 6], 0.55, grain * 0.45);
+        ctx.lineWidth = 0.7;
+        for (let gIdx = 0; gIdx < lines; gIdx++) {
+          const gy = ((gIdx + 1) / (lines + 1) - 0.5) * wid * 0.78;
+          ctx.beginPath();
+          ctx.moveTo(-len * 0.36, gy);
+          ctx.lineTo(len * 0.36, gy + (rng() - 0.5) * 1.1);
+          ctx.stroke();
+        }
+      }
+    }
+
+    sprites.push({ canvas, logicalW, logicalH, halfLen: len * 0.5 });
+  }
+  return sprites;
+}
+
+/**
+ * Generates the pre-cached sprite bank + scattered loose surface chips for the terrarium.
+ * Called only on resize or substrate setting change (never per frame).
+ */
+export function createLooseChipField(
+  width: number,
+  height: number,
+  settings: TerrariumSettings,
+  excludeEllipses: readonly LooseChipExcludeEllipse[] = []
+): LooseChipField {
+  const count = Math.max(0, Math.min(200, Math.round(settings.looseChipCount ?? 0)));
+  if (count === 0 || width <= 0 || height <= 0) {
+    return { sprites: [], chips: [], width, height };
+  }
+
+  const sprites = buildLooseChipSprites(settings);
+  if (sprites.length === 0) {
+    return { sprites: [], chips: [], width, height };
+  }
+
+  const rng = makeRng((settings.chipSeed || 42) + 31337);
+  const chips: LooseWoodChip[] = [];
+  const margin = 22;
+  const maxAttempts = count * 4;
+
+  for (let attempt = 0; attempt < maxAttempts && chips.length < count; attempt++) {
+    const hx = margin + rng() * Math.max(10, width - margin * 2);
+    const hy = margin + rng() * Math.max(10, height - margin * 2);
+
+    let blocked = false;
+    for (let e = 0; e < excludeEllipses.length; e++) {
+      const ex = excludeEllipses[e];
+      const nx = (hx - ex.x) / Math.max(1, ex.rx);
+      const ny = (hy - ex.y) / Math.max(1, ex.ry);
+      if (nx * nx + ny * ny < 1.06) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+
+    chips.push({
+      hx,
+      hy,
+      homeAngle: rng() * Math.PI * 2,
+      dx: 0,
+      dy: 0,
+      dAngle: 0,
+      spriteIndex: Math.floor(rng() * sprites.length),
+      scale: 0.88 + rng() * 0.28,
+    });
+  }
+
+  return { sprites, chips, width, height };
+}
+
+/**
+ * Zero-physics grass-shader-style displacement pass: nudges loose surface chips outward
+ * when a snake's spine passes over them, and optionally relaxes them back toward home.
+ */
+export function updateLooseChipField(
+  field: LooseChipField,
+  spines: readonly LooseChipSpineSource[],
+  dt: number,
+  settings: TerrariumSettings
+): void {
+  const chips = field.chips;
+  if (chips.length === 0) return;
+
+  const maxPush = clamp(settings.loosePushDistance ?? 18, 2, 64);
+  const maxSpin = clamp(settings.looseSpinStrength ?? 0.55, 0, 2.0);
+  const returnSpeed = clamp(settings.looseReturnSpeed ?? 0.35, 0, 6.0);
+  const relax = returnSpeed > 0.001 ? Math.exp(-returnSpeed * dt) : 1;
+  const pushLerp = 1 - Math.exp(-14 * dt);
+
+  // Build quick per-snake AABBs so chips far from a snake skip spine checks in 1 branch
+  const pad = maxPush + 28;
+  const boxes: Array<{ minX: number; maxX: number; minY: number; maxY: number; spine: LooseChipSpineSource }> = [];
+  for (let s = 0; s < spines.length; s++) {
+    const pts = spines[s].points;
+    if (pts.length === 0) continue;
+    let minX = pts[0].x;
+    let maxX = pts[0].x;
+    let minY = pts[0].y;
+    let maxY = pts[0].y;
+    for (let p = 2; p < pts.length; p += 2) {
+      const pt = pts[p];
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    boxes.push({
+      minX: minX - pad,
+      maxX: maxX + pad,
+      minY: minY - pad,
+      maxY: maxY + pad,
+      spine: spines[s],
+    });
+  }
+
+  for (let i = 0; i < chips.length; i++) {
+    const chip = chips[i];
+    const cx = chip.hx + chip.dx;
+    const cy = chip.hy + chip.dy;
+    const halfLen = (field.sprites[chip.spriteIndex]?.halfLen ?? 10) * chip.scale;
+
+    let pushX = 0;
+    let pushY = 0;
+    let spinDelta = 0;
+    let touched = false;
+
+    for (let b = 0; b < boxes.length; b++) {
+      const box = boxes[b];
+      if (cx < box.minX || cx > box.maxX || cy < box.minY || cy > box.maxY) continue;
+      const pts = box.spine.points;
+      for (let p = 0; p < pts.length; p += 2) {
+        const pt = pts[p];
+        const reach = pt.radius + halfLen * 0.7 + 7;
+        const vx = cx - pt.x;
+        const vy = cy - pt.y;
+        const d2 = vx * vx + vy * vy;
+        if (d2 < reach * reach) {
+          const dist = Math.sqrt(d2) || 0.001;
+          const overlap = (reach - dist) / reach;
+          const nx = vx / dist;
+          const ny = vy / dist;
+          pushX += nx * overlap * maxPush * 1.15;
+          pushY += ny * overlap * maxPush * 1.15;
+          // Twist direction depends on which flank of the chip was grazed
+          const cross = nx * Math.sin(chip.homeAngle) - ny * Math.cos(chip.homeAngle);
+          spinDelta += cross * overlap * maxSpin;
+          touched = true;
+        }
+      }
+    }
+
+    if (touched) {
+      let targetDx = chip.dx + pushX * pushLerp;
+      let targetDy = chip.dy + pushY * pushLerp;
+      const mag = Math.hypot(targetDx, targetDy);
+      if (mag > maxPush) {
+        const s = maxPush / mag;
+        targetDx *= s;
+        targetDy *= s;
+      }
+      chip.dx = targetDx;
+      chip.dy = targetDy;
+      chip.dAngle = clamp(chip.dAngle + spinDelta * pushLerp, -maxSpin, maxSpin);
+    } else if (relax < 1) {
+      chip.dx *= relax;
+      chip.dy *= relax;
+      chip.dAngle *= relax;
+      if (Math.abs(chip.dx) < 0.05) chip.dx = 0;
+      if (Math.abs(chip.dy) < 0.05) chip.dy = 0;
+      if (Math.abs(chip.dAngle) < 0.004) chip.dAngle = 0;
+    }
+  }
+}
+
+/**
+ * Playful radial nudge when the user taps the substrate.
+ */
+export function nudgeLooseChipsAtPoint(
+  field: LooseChipField,
+  x: number,
+  y: number,
+  settings: TerrariumSettings
+): void {
+  const maxPush = clamp(settings.loosePushDistance ?? 18, 2, 64);
+  const maxSpin = clamp(settings.looseSpinStrength ?? 0.55, 0, 2.0);
+  const reach = 42 + maxPush;
+  const reach2 = reach * reach;
+  for (let i = 0; i < field.chips.length; i++) {
+    const chip = field.chips[i];
+    const cx = chip.hx + chip.dx;
+    const cy = chip.hy + chip.dy;
+    const vx = cx - x;
+    const vy = cy - y;
+    const d2 = vx * vx + vy * vy;
+    if (d2 > reach2) continue;
+    const dist = Math.sqrt(d2) || 0.001;
+    const falloff = (reach - dist) / reach;
+    let nextDx = chip.dx + (vx / dist) * falloff * maxPush * 0.7;
+    let nextDy = chip.dy + (vy / dist) * falloff * maxPush * 0.7;
+    const mag = Math.hypot(nextDx, nextDy);
+    if (mag > maxPush) {
+      nextDx = (nextDx / mag) * maxPush;
+      nextDy = (nextDy / mag) * maxPush;
+    }
+    chip.dx = nextDx;
+    chip.dy = nextDy;
+    const cross = (vx / dist) * Math.sin(chip.homeAngle) - (vy / dist) * Math.cos(chip.homeAngle);
+    chip.dAngle = clamp(chip.dAngle + cross * falloff * maxSpin * 0.7, -maxSpin, maxSpin);
+  }
+}
+
+/**
+ * Draws all loose surface chips from the pre-cached sprite bank (single drawImage per chip).
+ */
+export function renderLooseChipField(
+  ctx: CanvasRenderingContext2D,
+  field: LooseChipField
+): void {
+  const { chips, sprites } = field;
+  if (chips.length === 0 || sprites.length === 0) return;
+
+  for (let i = 0; i < chips.length; i++) {
+    const chip = chips[i];
+    const sprite = sprites[chip.spriteIndex];
+    if (!sprite) continue;
+    ctx.save();
+    ctx.translate(chip.hx + chip.dx, chip.hy + chip.dy);
+    ctx.rotate(chip.homeAngle + chip.dAngle);
+    const w = sprite.logicalW * chip.scale;
+    const h = sprite.logicalH * chip.scale;
+    ctx.drawImage(sprite.canvas, -w * 0.5, -h * 0.5, w, h);
+    ctx.restore();
+  }
 }

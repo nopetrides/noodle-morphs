@@ -498,6 +498,59 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                   onChange={(v) => updateSettings({ chipSeed: Math.max(1, Math.round(v)) })}
                 />
               </div>
+
+              <div className="pt-2 border-t border-[#D8BC87]/12 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#A5D68E]">
+                    Loose Nudgeable Surface Chips
+                  </h4>
+                  <span className="text-[10px] text-[#8E7F6E]">
+                    Brushed aside by snakes &amp; taps · 0 = Settle
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
+                  <EditableSlider
+                    label="Loose Chip Count"
+                    value={settings.looseChipCount}
+                    min={0}
+                    max={180}
+                    step={5}
+                    decimals={0}
+                    accentClass="accent-[#8CC972]"
+                    onChange={(v) => updateSettings({ looseChipCount: Math.max(0, Math.min(200, Math.round(v))) })}
+                  />
+                  <EditableSlider
+                    label="Push Distance (px)"
+                    value={settings.loosePushDistance}
+                    min={4}
+                    max={44}
+                    step={1}
+                    decimals={0}
+                    accentClass="accent-[#8CC972]"
+                    onChange={(v) => updateSettings({ loosePushDistance: Math.max(2, Math.min(64, v)) })}
+                  />
+                  <EditableSlider
+                    label="Brush Twist (rad)"
+                    value={settings.looseSpinStrength}
+                    min={0}
+                    max={1.5}
+                    step={0.05}
+                    decimals={2}
+                    accentClass="accent-[#8CC972]"
+                    onChange={(v) => updateSettings({ looseSpinStrength: Math.max(0, Math.min(2.0, v)) })}
+                  />
+                  <EditableSlider
+                    label="Spring Return Speed"
+                    value={settings.looseReturnSpeed}
+                    min={0}
+                    max={3.0}
+                    step={0.05}
+                    decimals={2}
+                    accentClass="accent-[#8CC972]"
+                    onChange={(v) => updateSettings({ looseReturnSpeed: Math.max(0, Math.min(6.0, v)) })}
+                  />
+                </div>
+              </div>
             </section>
           )}
 

@@ -20,10 +20,15 @@ import {
 } from '../game/spine';
 import {
   buildTerrariumLightingStyles,
+  createLooseChipField,
   getTerrariumSettings,
+  type LooseChipField,
+  nudgeLooseChipsAtPoint,
+  renderLooseChipField,
   renderProceduralWoodChips,
   subscribeTerrariumSettings,
   type TerrariumSettings,
+  updateLooseChipField,
 } from '../game/terrariumTheme';
 import type { GamePhase, SnakeEntity, SnakeMotionMode, SnakeSpine } from '../game/types';
 import { recordTerrariumFrame } from '../platform/desktopBridge';
@@ -543,6 +548,10 @@ export function TerrariumCanvas({
         inWater ? '#A8E6DF' : '#E7CFA1'
       );
 
+      if (!inWater) {
+        nudgeLooseChipsAtPoint(looseChipField, pt.x, pt.y, terrariumSettingsRef.current);
+      }
+
       for (const snake of displayed) {
         const sim = simMap.get(snake.id);
         if (!sim) continue;
@@ -569,6 +578,8 @@ export function TerrariumCanvas({
     liveCanvas.addEventListener('pointermove', handlePointerMove);
     liveCanvas.addEventListener('pointerdown', handlePointerDown);
 
+    let looseChipField: LooseChipField = { sprites: [], chips: [], width: 0, height: 0 };
+
     const rebuildStaticLayer = () => {
       const props = getPropsLayout();
       const pxScale = dpr * worldScale;
@@ -577,6 +588,12 @@ export function TerrariumCanvas({
 
       // 1. Pure-math procedural wood chips / cypress mulch floor
       renderProceduralWoodChips(sctx, width, height, terrariumSettingsRef.current);
+
+      // Rebuild pre-cached loose nudgeable surface chips (excluding slate rock & water bowl)
+      looseChipField = createLooseChipField(width, height, terrariumSettingsRef.current, [
+        { x: props.baskingSlate.x, y: props.baskingSlate.y, rx: props.baskingSlate.rx * 1.02, ry: props.baskingSlate.ry * 1.02 },
+        { x: props.waterBowl.x, y: props.waterBowl.y, rx: props.waterBowl.rx * 1.15, ry: props.waterBowl.ry * 1.15 },
+      ]);
 
       // 2. Organic Hand-Chiseled Basking Slate Rock
       sctx.save();
@@ -953,6 +970,18 @@ export function TerrariumCanvas({
       ctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
 
       const displayed = snakesRef.current.filter((s) => s.onDisplay);
+
+      // Zero-physics loose surface chips: nudge outward around slithering snakes & draw underneath them
+      if (looseChipField.chips.length > 0) {
+        const activeSpines: SnakeSpine[] = [];
+        for (const snake of displayed) {
+          const sim = simMap.get(snake.id);
+          if (sim) activeSpines.push(sim.spine);
+        }
+        updateLooseChipField(looseChipField, activeSpines, dt, terrariumSettingsRef.current);
+        renderLooseChipField(ctx, looseChipField);
+      }
+
       for (const snake of displayed) {
         const sim = simMap.get(snake.id);
         if (!sim) continue;
