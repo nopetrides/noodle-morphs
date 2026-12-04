@@ -1,8 +1,12 @@
 /**
- * Pure-math procedural terrarium substrate (wood chips / cypress mulch) and
+ * Pure-math procedural terrarium substrate (wood chips / cypress mulch),
+ * granite cobble enclosure walls + wall-floor occlusion, and
  * 1-pass GPU-composited basking/ambient lighting configuration & renderer.
  * Zero bitmap or generative art assets required.
  */
+import { SAVED_TERRARIUM_SETTINGS } from './terrariumThemeData';
+
+export const TERRARIUM_SETTINGS_REL_PATH = 'src/game/terrariumThemeData.ts';
 
 export interface TerrariumSettings {
   // --- Wood Chips / Cypress Mulch Substrate ---
@@ -10,7 +14,7 @@ export interface TerrariumSettings {
   chipLightHex: string;
   chipMidHex: string;
   chipDarkHex: string;
-  /** Relative chip density multiplier (0.3 .. 2.2, default 1.0) */
+  /** Relative chip density multiplier (0.3 .. 2.2, default 2.2) */
   chipDensity: number;
   /** Minimum chip length in logical pixels (5 .. 30) */
   chipSizeMin: number;
@@ -32,6 +36,34 @@ export interface TerrariumSettings {
   warpRadius: number;
   /** Subtle compressed-mulch berm highlight & crease shading (0 .. 1.0) */
   warpRimShading: number;
+
+  // --- Granite Cobble Terrarium Walls & Floor-Seam Occlusion ---
+  /** Toggle enclosure walls on/off */
+  wallEnabled: boolean;
+  /** Wall thickness / distance from screen edge in logical px (0 .. 96); also bounds snake movement */
+  wallThickness: number;
+  /** Light granite stone face hex */
+  wallLightHex: string;
+  /** Mid granite stone face hex */
+  wallMidHex: string;
+  /** Dark granite stone face hex */
+  wallDarkHex: string;
+  /** Recessed mortar gap hex */
+  wallMortarHex: string;
+  /** Average cobble stone size in logical px (10 .. 44) */
+  wallCobbleScale: number;
+  /** Mortar seam gap width in logical px (0.5 .. 4.5) */
+  wallMortarWidth: number;
+  /** Granite quartz/mica mineral speckle strength (0 .. 1) */
+  wallSpeckleStrength: number;
+  /** 3D inner rim bevel & stone chisel highlight strength (0 .. 1) */
+  wallBevelStrength: number;
+  /** Inward depth of fake wall-to-floor ambient occlusion shadow onto substrate (0 .. 72 px) */
+  wallOcclusionDepth: number;
+  /** Opacity of fake wall-to-floor contact & ambient occlusion shadow (0 .. 0.9) */
+  wallOcclusionOpacity: number;
+  /** Deterministic PRNG seed for granite cobble layout */
+  wallSeed: number;
 
   // --- 1-Pass Basking Lamp & Ambient Lighting ---
   /** Basking lamp center X in [0.05, 0.95] */
@@ -56,34 +88,50 @@ export interface TerrariumSettings {
   vignetteStrength: number;
 }
 
-export const DEFAULT_TERRARIUM_SETTINGS: TerrariumSettings = {
-  soilBaseHex: '#241911',
-  chipLightHex: '#9C6F44',
-  chipMidHex: '#6F4B2D',
-  chipDarkHex: '#462E1C',
-  chipDensity: 2.2,
-  chipSizeMin: 18,
-  chipSizeMax: 34,
-  chipAspect: 2.65,
-  grainStrength: 0.9,
-  shadowOpacity: 0.24,
-  chipSeed: 136,
+export const DEFAULT_TERRARIUM_SETTINGS: TerrariumSettings = { ...SAVED_TERRARIUM_SETTINGS };
 
-  warpStrength: 16,
-  warpRadius: 2.8,
-  warpRimShading: 0.35,
+const HEX_RE = /^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$/;
 
-  lampX: 0.18,
-  lampY: 0.3,
-  lampRadius: 0.35,
-  lampWarmColor: '#FFCE80',
-  lampGlowIntensity: 0.4,
-  shadeDarkness: 0.28,
-  shadeTintColor: '#7A88A0',
-  nightDarkness: 0.46,
-  nightTintColor: '#697EA8',
-  vignetteStrength: 0.8,
-};
+export function validateTerrariumSettings(
+  raw: unknown
+): { ok: true; data: TerrariumSettings } | { ok: false; errors: string[] } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, errors: ['Expected a JSON object for TerrariumSettings.'] };
+  }
+  const input = raw as Record<string, unknown>;
+  const errors: string[] = [];
+  const merged: Record<string, unknown> = { ...DEFAULT_TERRARIUM_SETTINGS };
+
+  for (const [key, defVal] of Object.entries(DEFAULT_TERRARIUM_SETTINGS)) {
+    if (!(key in input)) continue;
+    const val = input[key];
+    if (typeof defVal === 'boolean') {
+      if (typeof val !== 'boolean') errors.push(`${key} must be a boolean.`);
+      else merged[key] = val;
+    } else if (typeof defVal === 'number') {
+      if (typeof val !== 'number' || !Number.isFinite(val)) errors.push(`${key} must be a finite number.`);
+      else merged[key] = val;
+    } else if (typeof defVal === 'string') {
+      if (typeof val !== 'string' || !HEX_RE.test(val)) errors.push(`${key} must be a valid hex color.`);
+      else merged[key] = val;
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: merged as unknown as TerrariumSettings };
+}
+
+export function serializeTerrariumSettingsFile(settings: TerrariumSettings): string {
+  return [
+    '// AUTO-MANAGED BY NOODLE MORPHS DEV TERRARIUM EDITOR',
+    '// Run "npm run dev" (or "npm run dev:gene-editor") and open Dev Terrarium Editor on the Title Screen.',
+    '// Edits saved here are compiled directly into the game and can be rolled back cleanly with git.',
+    "import type { TerrariumSettings } from './terrariumTheme';",
+    '',
+    `export const SAVED_TERRARIUM_SETTINGS: TerrariumSettings = ${JSON.stringify(settings, null, 2)};`,
+    '',
+  ].join('\n');
+}
 
 const STORAGE_KEY = 'noodle_morphs_terrarium_settings_v1';
 const listeners = new Set<() => void>();
@@ -364,4 +412,292 @@ export function buildTerrariumLightingStyles(
     multiplyBackground: `radial-gradient(ellipse at 50% 45%, ${nightCol} 32%, ${nightEdge} 100%)`,
     screenBackground: null,
   };
+}
+
+/**
+ * Pure-math procedural Granite Cobble enclosure walls rendered at a harsh ~80° canted
+ * oblique perspective (4 trapezoidal wall faces meeting at 45° miter corners with
+ * perspective-foreshortened running-bond ashlar/cobble courses + wall-to-floor occlusion).
+ * Baked once into `staticCanvasRef` (0.00 ms/frame during animation).
+ */
+export function renderProceduralTerrariumWalls(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  settings: TerrariumSettings
+): void {
+  if (!settings.wallEnabled) return;
+  const wallT = clamp(settings.wallThickness ?? 40, 0, Math.min(width, height) * 0.35);
+  if (wallT <= 0.5) return;
+
+  const innerX = wallT;
+  const innerY = wallT;
+  const innerW = Math.max(10, width - wallT * 2);
+  const innerH = Math.max(10, height - wallT * 2);
+
+  // 1. Performant Fake Wall-to-Floor Occlusion Shading (drawn onto the substrate side of the seam)
+  const occDepth = clamp(settings.wallOcclusionDepth ?? 30, 0, Math.min(innerW, innerH) * 0.45);
+  const occOp = clamp(settings.wallOcclusionOpacity ?? 0.62, 0, 0.92);
+  if (occDepth > 0.5 && occOp > 0.01) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(innerX, innerY, innerW, innerH);
+    ctx.clip();
+
+    const makeWallShadowStops = (grad: CanvasGradient, scale = 1) => {
+      const o = clamp(occOp * scale, 0, 0.95);
+      grad.addColorStop(0, `rgba(8, 6, 4, ${(o * 0.96).toFixed(3)})`);
+      grad.addColorStop(0.16, `rgba(11, 8, 5, ${(o * 0.64).toFixed(3)})`);
+      grad.addColorStop(0.5, `rgba(14, 10, 6, ${(o * 0.24).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(14, 10, 6, 0)');
+    };
+
+    const topGrad = ctx.createLinearGradient(0, innerY, 0, innerY + occDepth * 1.15);
+    makeWallShadowStops(topGrad, 1.08);
+    ctx.fillStyle = topGrad;
+    ctx.fillRect(innerX, innerY, innerW, occDepth * 1.15);
+
+    const botGrad = ctx.createLinearGradient(0, innerY + innerH, 0, innerY + innerH - occDepth);
+    makeWallShadowStops(botGrad, 0.92);
+    ctx.fillStyle = botGrad;
+    ctx.fillRect(innerX, innerY + innerH - occDepth, innerW, occDepth);
+
+    const leftGrad = ctx.createLinearGradient(innerX, 0, innerX + occDepth * 1.08, 0);
+    makeWallShadowStops(leftGrad, 1.04);
+    ctx.fillStyle = leftGrad;
+    ctx.fillRect(innerX, innerY, occDepth * 1.08, innerH);
+
+    const rightGrad = ctx.createLinearGradient(innerX + innerW, 0, innerX + innerW - occDepth, 0);
+    makeWallShadowStops(rightGrad, 0.95);
+    ctx.fillStyle = rightGrad;
+    ctx.fillRect(innerX + innerW - occDepth, innerY, occDepth, innerH);
+
+    // Deep ambient-occlusion pockets in all 4 inner corners where walls meet the floor
+    const cornerAoR = occDepth * 1.45;
+    const corners: Array<[number, number]> = [
+      [innerX, innerY],
+      [innerX + innerW, innerY],
+      [innerX, innerY + innerH],
+      [innerX + innerW, innerY + innerH],
+    ];
+    for (const [cx, cy] of corners) {
+      const cg = ctx.createRadialGradient(cx, cy, 2, cx, cy, cornerAoR);
+      cg.addColorStop(0, `rgba(6, 4, 3, ${(occOp * 0.5).toFixed(3)})`);
+      cg.addColorStop(1, 'rgba(6, 4, 3, 0)');
+      ctx.fillStyle = cg;
+      ctx.fillRect(cx - cornerAoR, cy - cornerAoR, cornerAoR * 2, cornerAoR * 2);
+    }
+
+    ctx.restore();
+  }
+
+  // 2. Render each of the 4 canted trapezoidal wall faces with harsh ~80° perspective foreshortening
+  const rng = makeRng((settings.wallSeed || 77) + 9013);
+  const darkRgb = hexToRgb(settings.wallDarkHex || '#41464C');
+  const midRgb = hexToRgb(settings.wallMidHex || '#666C73');
+  const lightRgb = hexToRgb(settings.wallLightHex || '#8F959C');
+  const mortarHex = settings.wallMortarHex || '#1C1E22';
+  const cobbleScale = clamp(settings.wallCobbleScale ?? 24, 10, 48);
+  const mortarW = clamp(settings.wallMortarWidth ?? 2.0, 0.4, 5.0);
+  const speckle = clamp(settings.wallSpeckleStrength ?? 0.65, 0, 1);
+  const bevel = clamp(settings.wallBevelStrength ?? 0.6, 0, 1);
+
+  interface WallFace {
+    o0x: number;
+    o0y: number;
+    o1x: number;
+    o1y: number;
+    i0x: number;
+    i0y: number;
+    i1x: number;
+    i1y: number;
+    outerLen: number;
+    /** Directional overhead-light shade multiplier per wall face for strong 3D box read */
+    lightBias: number;
+  }
+
+  const faces: WallFace[] = [
+    // Top wall (slopes down from y=0 to y=T)
+    { o0x: 0, o0y: 0, o1x: width, o1y: 0, i0x: innerX, i0y: innerY, i1x: innerX + innerW, i1y: innerY, outerLen: width, lightBias: 1.06 },
+    // Bottom wall (slopes up from y=H to y=H-T)
+    { o0x: width, o0y: height, o1x: 0, o1y: height, i0x: innerX + innerW, i0y: innerY + innerH, i1x: innerX, i1y: innerY + innerH, outerLen: width, lightBias: 0.84 },
+    // Left wall (slopes right from x=0 to x=T)
+    { o0x: 0, o0y: height, o1x: 0, o1y: 0, i0x: innerX, i0y: innerY + innerH, i1x: innerX, i1y: innerY, outerLen: height, lightBias: 1.0 },
+    // Right wall (slopes left from x=W to x=W-T)
+    { o0x: width, o0y: 0, o1x: width, o1y: height, i0x: innerX + innerW, i0y: innerY, i1x: innerX + innerW, i1y: innerY + innerH, outerLen: height, lightBias: 0.9 },
+  ];
+
+  // Harsh ~80° grazing-angle foreshortening: upper courses (v near 0) are taller,
+  // lower courses plunging into the substrate (v near 1) compress tightly!
+  const foreshorten = (v: number): number => 1 - Math.pow(1 - clamp(v, 0, 1), 1.65);
+
+  // Number of horizontal stone courses visible down the canted wall face
+  const courses = Math.max(2, Math.min(7, Math.round((wallT / Math.max(10, cobbleScale)) * 2.5)));
+
+  for (let fi = 0; fi < faces.length; fi++) {
+    const face = faces[fi];
+
+    const project = (u: number, v: number): [number, number] => {
+      const t = foreshorten(v);
+      const ox = face.o0x + (face.o1x - face.o0x) * u;
+      const oy = face.o0y + (face.o1y - face.o0y) * u;
+      const ix = face.i0x + (face.i1x - face.i0x) * u;
+      const iy = face.i0y + (face.i1y - face.i0y) * u;
+      return [ox + (ix - ox) * t, oy + (iy - oy) * t];
+    };
+
+    ctx.save();
+    // Clip cleanly to this trapezoidal wall face (exact 45° miter corners!)
+    ctx.beginPath();
+    ctx.moveTo(face.o0x, face.o0y);
+    ctx.lineTo(face.o1x, face.o1y);
+    ctx.lineTo(face.i1x, face.i1y);
+    ctx.lineTo(face.i0x, face.i0y);
+    ctx.closePath();
+    ctx.clip();
+
+    // Recessed dark mortar backing
+    ctx.fillStyle = mortarHex;
+    ctx.fillRect(0, 0, width, height);
+
+    const mortarV = clamp(mortarW / Math.max(8, wallT), 0.015, 0.14) * 0.5;
+    const mortarU = clamp(mortarW / Math.max(40, face.outerLen), 0.0005, 0.015) * 0.5;
+
+    // Draw running-bond interlocking Granite Cobble courses from top rim (c=0) down to floor (c=courses-1)
+    for (let c = 0; c < courses; c++) {
+      const v0 = c / courses + mortarV;
+      const v1 = (c + 1) / courses - mortarV;
+      if (v1 <= v0) continue;
+
+      const vMid = (v0 + v1) * 0.5;
+      const depthShade = 1 - foreshorten(vMid) * 0.42; // plunges smoothly into shadow toward floor
+      const approxCols = Math.max(4, Math.round(face.outerLen / (cobbleScale * 1.15)));
+      const avgDu = 1 / approxCols;
+      // Running-bond stagger on alternating courses (matches Cobblestone gene!)
+      let uCursor = (c & 1) === 1 ? -avgDu * 0.48 : -avgDu * 0.12;
+
+      while (uCursor < 1.04) {
+        const spanU = avgDu * (0.72 + rng() * 0.56);
+        const u0 = uCursor + mortarU;
+        const u1 = uCursor + spanU - mortarU;
+        uCursor += spanU;
+        if (u1 <= u0) continue;
+
+        // Slight hand-cut stone irregularity at each of the 4 corners
+        const jU = avgDu * 0.05;
+        const jV = (1 / courses) * 0.055;
+        const pTL = project(u0 + (rng() - 0.5) * jU, v0 + (rng() - 0.5) * jV);
+        const pTR = project(u1 + (rng() - 0.5) * jU, v0 + (rng() - 0.5) * jV);
+        const pBR = project(u1 + (rng() - 0.5) * jU, v1 + (rng() - 0.5) * jV);
+        const pBL = project(u0 + (rng() - 0.5) * jU, v1 + (rng() - 0.5) * jV);
+
+        // Per-stone Cobblestone/Granite value variation modulated by face angle & depth
+        const tone = rng();
+        const rawRgb: [number, number, number] =
+          tone < 0.5
+            ? [
+                darkRgb[0] + (midRgb[0] - darkRgb[0]) * (tone * 2),
+                darkRgb[1] + (midRgb[1] - darkRgb[1]) * (tone * 2),
+                darkRgb[2] + (midRgb[2] - darkRgb[2]) * (tone * 2),
+              ]
+            : [
+                midRgb[0] + (lightRgb[0] - midRgb[0]) * ((tone - 0.5) * 2),
+                midRgb[1] + (lightRgb[1] - midRgb[1]) * ((tone - 0.5) * 2),
+                midRgb[2] + (lightRgb[2] - midRgb[2]) * ((tone - 0.5) * 2),
+              ];
+        const shade = face.lightBias * depthShade;
+        const stoneRgb: [number, number, number] = [
+          clamp(Math.round(rawRgb[0] * shade), 0, 255),
+          clamp(Math.round(rawRgb[1] * shade), 0, 255),
+          clamp(Math.round(rawRgb[2] * shade), 0, 255),
+        ];
+
+        ctx.beginPath();
+        ctx.moveTo(pTL[0], pTL[1]);
+        ctx.lineTo(pTR[0], pTR[1]);
+        ctx.lineTo(pBR[0], pBR[1]);
+        ctx.lineTo(pBL[0], pBL[1]);
+        ctx.closePath();
+
+        // Directional stone-face gradient (catches overhead grazing light on the upper rim of each block)
+        const sg = ctx.createLinearGradient(pTL[0], pTL[1], pBR[0], pBR[1]);
+        sg.addColorStop(0, mixRgbStr(stoneRgb, [255, 252, 245], 0.16 * bevel));
+        sg.addColorStop(0.55, `rgb(${stoneRgb[0]},${stoneRgb[1]},${stoneRgb[2]})`);
+        sg.addColorStop(1, mixRgbStr(stoneRgb, [10, 11, 13], 0.34));
+        ctx.fillStyle = sg;
+        ctx.fill();
+
+        // Granite mineral speckles (quartz light flecks + dark biotite flecks)
+        if (speckle > 0.02) {
+          const fleckCount = Math.max(2, Math.round(5 * speckle * (1 - vMid * 0.4)));
+          for (let f = 0; f < fleckCount; f++) {
+            const fu = u0 + rng() * (u1 - u0);
+            const fv = v0 + rng() * (v1 - v0);
+            const [fx, fy] = project(fu, fv);
+            const fw = 0.8 + rng() * 1.4;
+            const fh = 0.7 + rng() * 1.1;
+            ctx.fillStyle =
+              rng() > 0.45
+                ? mixRgbStr(lightRgb, [242, 244, 246], 0.45, speckle * 0.42 * depthShade)
+                : mixRgbStr(darkRgb, [10, 11, 13], 0.65, speckle * 0.52);
+            ctx.fillRect(fx, fy, fw, fh);
+          }
+        }
+
+        // Crisp upper-edge chisel highlight catching overhead light on each canted block
+        if (bevel > 0.02) {
+          ctx.beginPath();
+          ctx.moveTo(pTL[0], pTL[1]);
+          ctx.lineTo(pTR[0], pTR[1]);
+          ctx.strokeStyle = mixRgbStr(lightRgb, [255, 250, 242], 0.38, bevel * 0.42 * depthShade);
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Continuous depth gradient plunging from top rim (bright) down to substrate floor seam (dark)
+    const [midTopX, midTopY] = project(0.5, 0);
+    const [midBotX, midBotY] = project(0.5, 1);
+    const depthGrad = ctx.createLinearGradient(midTopX, midTopY, midBotX, midBotY);
+    depthGrad.addColorStop(0, `rgba(255, 250, 240, ${(0.08 * bevel).toFixed(3)})`);
+    depthGrad.addColorStop(0.28, 'rgba(0, 0, 0, 0)');
+    depthGrad.addColorStop(0.82, `rgba(8, 7, 6, ${(0.28 + occOp * 0.25).toFixed(3)})`);
+    depthGrad.addColorStop(1, `rgba(6, 5, 4, ${(0.52 + occOp * 0.35).toFixed(3)})`);
+    ctx.fillStyle = depthGrad;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.restore();
+  }
+
+  // 3. Crisp 45° Diagonal Corner Miter Seams + Inner Floor-Contact Seam + Outer Rim Cap
+  ctx.save();
+  // 4 diagonal miter corner creases
+  const miterLines: Array<[number, number, number, number]> = [
+    [0, 0, innerX, innerY],
+    [width, 0, innerX + innerW, innerY],
+    [0, height, innerX, innerY + innerH],
+    [width, height, innerX + innerW, innerY + innerH],
+  ];
+  ctx.strokeStyle = 'rgba(10, 9, 8, 0.72)';
+  ctx.lineWidth = 2.0;
+  for (const [x0, y0, x1, y1] of miterLines) {
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  }
+
+  // Tight dark contact line where the bottom of the canted walls disappears beneath the wood chips
+  ctx.strokeStyle = `rgba(10, 7, 5, ${(0.55 + occOp * 0.38).toFixed(3)})`;
+  ctx.lineWidth = 2.0;
+  ctx.strokeRect(innerX, innerY, innerW, innerH);
+
+  // Crisp subtle top-edge tank bezel highlight at the outer screen rim
+  if (bevel > 0.02) {
+    ctx.strokeStyle = `rgba(225, 228, 232, ${(bevel * 0.22).toFixed(3)})`;
+    ctx.lineWidth = 2.0;
+    ctx.strokeRect(1, 1, width - 2, height - 2);
+  }
+  ctx.restore();
 }

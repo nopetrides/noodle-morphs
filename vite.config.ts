@@ -10,13 +10,19 @@ import {
   serializeBuiltinGeneOverridesFile,
   validateBuiltinGeneOverridesFile,
 } from './src/game/builtinGeneOverrides';
+import {
+  serializeTerrariumSettingsFile,
+  TERRARIUM_SETTINGS_REL_PATH,
+  validateTerrariumSettings,
+} from './src/game/terrariumTheme';
 
 const OVERRIDES_FILE_ABS_PATH = path.resolve(__dirname, BUILTIN_GENE_OVERRIDES_REL_PATH);
+const TERRARIUM_FILE_ABS_PATH = path.resolve(__dirname, TERRARIUM_SETTINGS_REL_PATH);
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
-function devGeneEditorPlugin(): Plugin {
+function devEditorsPlugin(enableGeneEditorSave: boolean): Plugin {
   return {
-    name: 'noodle-morphs-dev-gene-editor',
+    name: 'noodle-morphs-dev-editors',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use('/__noodle_morphs_dev__/git-status', (req, res, next) => {
@@ -53,6 +59,75 @@ function devGeneEditorPlugin(): Plugin {
           }
         );
       });
+
+      server.middlewares.use('/__noodle_morphs_dev__/terrarium-settings', (req, res, next) => {
+        if (req.method !== 'POST') return next();
+
+        let body = '';
+        let tooLarge = false;
+        req.on('data', (chunk: Buffer) => {
+          body += chunk.toString('utf8');
+          if (Buffer.byteLength(body, 'utf8') > MAX_BODY_BYTES) {
+            tooLarge = true;
+          }
+        });
+
+        req.on('end', () => {
+          res.setHeader('Content-Type', 'application/json');
+          if (tooLarge) {
+            res.statusCode = 413;
+            res.end(JSON.stringify({ ok: false, errors: ['Payload exceeds 2 MiB limit.'] }));
+            return;
+          }
+
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(body);
+          } catch (err) {
+            res.statusCode = 400;
+            res.end(
+              JSON.stringify({
+                ok: false,
+                errors: [`Invalid JSON: ${err instanceof Error ? err.message : 'parse error'}`],
+              })
+            );
+            return;
+          }
+
+          const validation = validateTerrariumSettings(parsed);
+          if (!validation.ok) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ ok: false, errors: validation.errors }));
+            return;
+          }
+
+          try {
+            const source = serializeTerrariumSettingsFile(validation.data);
+            fs.writeFileSync(TERRARIUM_FILE_ABS_PATH, source, 'utf8');
+            res.statusCode = 200;
+            res.end(
+              JSON.stringify({
+                ok: true,
+                file: TERRARIUM_SETTINGS_REL_PATH,
+              })
+            );
+          } catch (err) {
+            res.statusCode = 500;
+            res.end(
+              JSON.stringify({
+                ok: false,
+                errors: [
+                  `Failed to write ${TERRARIUM_SETTINGS_REL_PATH}: ${
+                    err instanceof Error ? err.message : 'write error'
+                  }`,
+                ],
+              })
+            );
+          }
+        });
+      });
+
+      if (!enableGeneEditorSave) return;
 
       server.middlewares.use('/__noodle_morphs_dev__/builtin-genes', (req, res, next) => {
         if (req.method !== 'POST') return next();
@@ -126,11 +201,12 @@ function devGeneEditorPlugin(): Plugin {
 }
 
 export default defineConfig(({ command, mode }) => {
-  const isGeneEditorServe = command === 'serve' && mode === 'gene-editor';
+  const isDevServe = command === 'serve';
+  const isGeneEditorServe = isDevServe && mode === 'gene-editor';
   const isDesktopBuild = mode === 'desktop';
   return {
     base: isDesktopBuild ? './' : '/noodle-morphs/',
-    plugins: [react(), tailwindcss(), ...(isGeneEditorServe ? [devGeneEditorPlugin()] : [])],
+    plugins: [react(), tailwindcss(), ...(isDevServe ? [devEditorsPlugin(isGeneEditorServe)] : [])],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

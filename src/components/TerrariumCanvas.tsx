@@ -22,6 +22,7 @@ import { createSubstrateWarper, type SubstrateWarper } from '../game/substrateWa
 import {
   buildTerrariumLightingStyles,
   getTerrariumSettings,
+  renderProceduralTerrariumWalls,
   renderProceduralWoodChips,
   subscribeTerrariumSettings,
   type TerrariumSettings,
@@ -180,11 +181,13 @@ export function TerrariumCanvas({
     const simMap = new Map<string, SimSnake>();
 
     const getPlayableBounds = () => {
-      const minX = Math.max(36, Math.min(44, width * 0.06));
+      const s = terrariumSettingsRef.current;
+      const wallInset = s.wallEnabled ? Math.max(0, s.wallThickness ?? 34) + 18 : 0;
+      const minX = Math.max(36, Math.min(44, width * 0.06), wallInset);
       const topHudCss = viewport.cssWidth < 640 ? 124 : 74;
       const bottomDockCss = viewport.cssWidth < 640 ? 80 : 74;
-      const minY = Math.max(74, topHudCss / worldScale);
-      const bottomPad = Math.max(74, bottomDockCss / worldScale);
+      const minY = Math.max(74, topHudCss / worldScale, wallInset);
+      const bottomPad = Math.max(74, bottomDockCss / worldScale, wallInset);
       return {
         minX,
         maxX: Math.max(minX + 80, width - minX),
@@ -723,7 +726,10 @@ export function TerrariumCanvas({
       sctx.fill();
       sctx.restore();
 
-      // 4. Lighting & edge vignette are now composited as a 1-pass GPU overlay over BOTH floor + snakes!
+      // 4. Granite Cobble Enclosure Walls + Wall-to-Floor Fake Occlusion Shading
+      renderProceduralTerrariumWalls(sctx, width, height, terrariumSettingsRef.current);
+
+      // 5. Lighting & edge vignette are now composited as a 1-pass GPU overlay over BOTH floor + snakes!
       sctx.restore();
       staticDirty = false;
       lastStaticLamp = heatLampRef.current;

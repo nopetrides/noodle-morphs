@@ -1,5 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Dices, Lamp, Layers, Moon, RotateCcw, Sun, Trees, X } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  BrickWall,
+  Check,
+  Copy,
+  Dices,
+  GitBranch,
+  Lamp,
+  Layers,
+  Moon,
+  RotateCcw,
+  Save,
+  Sun,
+  Trees,
+  X,
+} from 'lucide-react';
 import { createWildTypeGenotype, evaluatePhenotype, makeGenotype } from '../game/genetics';
 import { createSeededPreviewSpine } from '../game/renderScheduler';
 import { renderProceduralSnake } from '../game/snakeRenderer';
@@ -7,9 +23,11 @@ import {
   buildTerrariumLightingStyles,
   DEFAULT_TERRARIUM_SETTINGS,
   getTerrariumSettings,
+  renderProceduralTerrariumWalls,
   renderProceduralWoodChips,
   resetTerrariumSettings,
   setTerrariumSettings,
+  TERRARIUM_SETTINGS_REL_PATH,
   type TerrariumSettings,
 } from '../game/terrariumTheme';
 import { EditableSlider } from './EditableSlider';
@@ -18,10 +36,19 @@ interface DevTerrariumEditorModalProps {
   onClose: () => void;
 }
 
-type TerrariumEditorTab = 'substrate' | 'lighting';
+type TerrariumEditorTab = 'substrate' | 'walls' | 'lighting';
+
+interface GitStatusInfo {
+  loading: boolean;
+  available: boolean;
+  clean: boolean;
+  dirtyCount: number;
+  files: string[];
+}
 
 const EDITOR_TABS: Array<{ id: TerrariumEditorTab; label: string; description: string }> = [
-  { id: 'substrate', label: 'Substrate', description: 'Procedural wood chips & loose mulch' },
+  { id: 'substrate', label: 'Substrate', description: 'Procedural wood chips & GPU snake warp' },
+  { id: 'walls', label: 'Walls', description: 'Granite cobble frame, movement bounds & occlusion' },
   { id: 'lighting', label: 'Lighting', description: '1-pass basking lamp, shade & night' },
 ];
 
@@ -53,12 +80,39 @@ function ColorSwatchInput({ label, value, onChange }: ColorSwatchInputProps) {
 
 export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProps) {
   const [settings, setSettingsState] = useState<TerrariumSettings>(() => getTerrariumSettings());
+  const [savedSnapshot, setSavedSnapshot] = useState<TerrariumSettings>(() => ({
+    ...DEFAULT_TERRARIUM_SETTINGS,
+  }));
   const [activeTab, setActiveTab] = useState<TerrariumEditorTab>('substrate');
   const [previewLampOn, setPreviewLampOn] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [saveNotice, setSaveNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [gitStatus, setGitStatus] = useState<GitStatusInfo>({
+    loading: true,
+    available: false,
+    clean: false,
+    dirtyCount: 0,
+    files: [],
+  });
   const [draggingLamp, setDraggingLamp] = useState<boolean>(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const refreshGitStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/__noodle_morphs_dev__/git-status');
+      if (!res.ok) throw new Error('Git status endpoint unavailable');
+      const data = (await res.json()) as Omit<GitStatusInfo, 'loading'>;
+      setGitStatus({ loading: false, ...data });
+    } catch {
+      setGitStatus({ loading: false, available: false, clean: false, dirtyCount: 0, files: [] });
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshGitStatus();
+  }, [refreshGitStatus]);
 
   // Two contrasting showcase morphs so you can immediately see lighting on both dark & bright snakes
   const previewSnakes = useMemo(() => {
@@ -85,6 +139,40 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
   const handleReset = () => {
     const fresh = resetTerrariumSettings();
     setSettingsState(fresh);
+    setSaveNotice(null);
+  };
+
+  const handleSaveToProject = async () => {
+    setSaving(true);
+    setSaveNotice(null);
+    try {
+      const res = await fetch('/__noodle_morphs_dev__/terrarium-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settings),
+      });
+      const data = (await res.json()) as { ok?: boolean; file?: string; errors?: string[] };
+      if (!res.ok || !data.ok) {
+        setSaveNotice({
+          ok: false,
+          text: data.errors?.join(' ') || `Save failed (HTTP ${res.status}).`,
+        });
+      } else {
+        setSavedSnapshot({ ...settings });
+        setSaveNotice({
+          ok: true,
+          text: `Saved to ${data.file ?? TERRARIUM_SETTINGS_REL_PATH}`,
+        });
+        void refreshGitStatus();
+      }
+    } catch (err) {
+      setSaveNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to reach dev save endpoint.',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleCopyJson = async () => {
@@ -122,18 +210,27 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
     // 1. Procedural wood chips floor
     renderProceduralWoodChips(ctx, PREVIEW_W, PREVIEW_H, settings);
 
-    // 2. Classic snake on the left (typically under basking lamp)
+    // 2. Granite cobble enclosure walls + wall-to-floor occlusion (scaled proportionally to preview)
+    const previewWallScale = 0.6;
+    renderProceduralTerrariumWalls(ctx, PREVIEW_W, PREVIEW_H, {
+      ...settings,
+      wallThickness: settings.wallThickness * previewWallScale,
+      wallCobbleScale: Math.max(10, settings.wallCobbleScale * 0.72),
+      wallOcclusionDepth: settings.wallOcclusionDepth * previewWallScale,
+    });
+
+    // 3. Classic snake on the left (typically under basking lamp)
     ctx.save();
-    ctx.translate(8, 8);
+    ctx.translate(14, 10);
     renderProceduralSnake(ctx, previewSnakes.leftSpine, previewSnakes.classic, {
       showShadow: true,
       selected: false,
     });
     ctx.restore();
 
-    // 3. Bright Pastel Pied snake on the right (typically in cool shade)
+    // 4. Bright Pastel Pied snake on the right (typically in cool shade)
     ctx.save();
-    ctx.translate(PREVIEW_W * 0.46, 10);
+    ctx.translate(PREVIEW_W * 0.45, 10);
     renderProceduralSnake(ctx, previewSnakes.rightSpine, previewSnakes.bright, {
       showShadow: true,
       selected: false,
@@ -151,6 +248,19 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
     settings.grainStrength,
     settings.shadowOpacity,
     settings.chipSeed,
+    settings.wallEnabled,
+    settings.wallThickness,
+    settings.wallLightHex,
+    settings.wallMidHex,
+    settings.wallDarkHex,
+    settings.wallMortarHex,
+    settings.wallCobbleScale,
+    settings.wallMortarWidth,
+    settings.wallSpeckleStrength,
+    settings.wallBevelStrength,
+    settings.wallOcclusionDepth,
+    settings.wallOcclusionOpacity,
+    settings.wallSeed,
     previewSnakes,
   ]);
 
@@ -176,9 +286,9 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
   );
 
   const isDirty = useMemo(() => {
-    const keys = Object.keys(DEFAULT_TERRARIUM_SETTINGS) as Array<keyof TerrariumSettings>;
-    return keys.some((k) => settings[k] !== DEFAULT_TERRARIUM_SETTINGS[k]);
-  }, [settings]);
+    const keys = Object.keys(savedSnapshot) as Array<keyof TerrariumSettings>;
+    return keys.some((k) => settings[k] !== savedSnapshot[k]);
+  }, [settings, savedSnapshot]);
 
   return (
     <div
@@ -197,21 +307,56 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
           <div className="flex items-center gap-2.5 min-w-0">
             <Trees className="w-5 h-5 text-[#A5D68E] shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-semibold tracking-tight text-[#F7DFAA]">
                   Dev Terrarium Editor
                 </h2>
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-mono-code bg-[#2A3324] text-[#B7E49E] border border-[#72A85A]/35">
-                  WOOD CHIPS &amp; LIGHTING
+                  PROJECT SAVABLE
                 </span>
+                {!gitStatus.loading && gitStatus.available && (
+                  <span
+                    title={
+                      gitStatus.clean
+                        ? 'Git working tree is clean'
+                        : `Uncommitted files:\n${gitStatus.files.join('\n')}`
+                    }
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono-code border ${
+                      gitStatus.clean
+                        ? 'bg-[#1D2D22] text-[#8CE096] border-[#4F9A62]/40'
+                        : 'bg-[#352614] text-[#F5CB7A] border-[#D9A754]/45'
+                    }`}
+                  >
+                    {gitStatus.clean ? (
+                      <GitBranch className="w-3 h-3" aria-hidden="true" />
+                    ) : (
+                      <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                    )}
+                    <span>
+                      {gitStatus.clean ? 'git clean' : `git ${gitStatus.dirtyCount} dirty`}
+                    </span>
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-[#A89884]">
-                Live-edits the procedural substrate &amp; 1-pass canvas lighting behind the Title Screen.
+                Saves directly to <code className="text-[#D8BC87]">{TERRARIUM_SETTINGS_REL_PATH}</code> · live-updates Title Screen.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="terrarium-save-project-btn"
+              onClick={() => void handleSaveToProject()}
+              disabled={saving}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#2E4A29] hover:bg-[#3A5E34] disabled:opacity-50 text-[#E5F9DC] border border-[#72A85A]/55 cursor-pointer inline-flex items-center gap-1.5 transition-colors"
+              title={`Save current settings to ${TERRARIUM_SETTINGS_REL_PATH}`}
+            >
+              <Save className="w-3.5 h-3.5 text-[#A8E695]" aria-hidden="true" />
+              <span>{saving ? 'Saving…' : 'Save to Project'}</span>
+            </button>
+
             <button
               type="button"
               onClick={handleCopyJson}
@@ -255,6 +400,33 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
 
         {/* Scrollable body */}
         <div className="p-5 overflow-y-auto space-y-4">
+          {saveNotice && (
+            <div
+              role="status"
+              className={`px-3 py-2 rounded-lg text-xs flex items-center justify-between gap-2 border ${
+                saveNotice.ok
+                  ? 'bg-[#1D2D21] border-[#66A86E]/45 text-[#BCEFC2]'
+                  : 'bg-[#3C1E1B] border-[#E06A5E]/50 text-[#F8B6B0]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                {saveNotice.ok ? (
+                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">{saveNotice.text}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSaveNotice(null)}
+                className="text-[11px] opacity-75 hover:opacity-100 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {/* Live Preview Stage */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-xs">
@@ -366,12 +538,16 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                     isActive
                       ? tab.id === 'substrate'
                         ? 'bg-[#253321] text-[#C6ECA8] border border-[#72A85A]/55'
-                        : 'bg-[#362816] text-[#F8DF9D] border border-[#D9A754]/55'
+                        : tab.id === 'walls'
+                          ? 'bg-[#2B2A28] text-[#E6E2DA] border border-[#9E998E]/55'
+                          : 'bg-[#362816] text-[#F8DF9D] border border-[#D9A754]/55'
                       : 'bg-[#16110D]/80 text-[#A89884] hover:text-[#EAE0CE] border border-[#D8BC87]/15 hover:border-[#D8BC87]/30'
                   }`}
                 >
                   {tab.id === 'substrate' ? (
                     <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : tab.id === 'walls' ? (
+                    <BrickWall className="w-3.5 h-3.5" aria-hidden="true" />
                   ) : (
                     <Lamp className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
@@ -538,6 +714,159 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                     decimals={2}
                     accentClass="accent-[#8CC972]"
                     onChange={(v) => updateSettings({ warpRimShading: Math.max(0, Math.min(1, v)) })}
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'walls' && (
+            <section
+              role="tabpanel"
+              aria-label="Walls settings"
+              className="rounded-xl bg-[#16110D]/75 border border-[#D8BC87]/18 p-4 space-y-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D8BC87]/12 pb-2">
+                <div className="flex items-center gap-2.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#DCD7CE]">
+                    Granite Cobble Enclosure Walls
+                  </h3>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[#C8BAA5] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settings.wallEnabled}
+                      onChange={(e) => updateSettings({ wallEnabled: e.target.checked })}
+                      className="accent-[#9E998E] cursor-pointer"
+                    />
+                    <span>Enabled</span>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => updateSettings({ wallSeed: Math.floor(Math.random() * 999) + 1 })}
+                  className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#252019] hover:bg-[#332B21] text-[#D8C9B0] border border-[#D8BC87]/20 cursor-pointer inline-flex items-center gap-1"
+                  title="Randomize granite cobble wall layout"
+                >
+                  <Dices className="w-3 h-3 text-[#DCD7CE]" aria-hidden="true" />
+                  <span>Re-seed</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <ColorSwatchInput
+                  label="Light Stone"
+                  value={settings.wallLightHex}
+                  onChange={(v) => updateSettings({ wallLightHex: v })}
+                />
+                <ColorSwatchInput
+                  label="Mid Stone"
+                  value={settings.wallMidHex}
+                  onChange={(v) => updateSettings({ wallMidHex: v })}
+                />
+                <ColorSwatchInput
+                  label="Dark Stone"
+                  value={settings.wallDarkHex}
+                  onChange={(v) => updateSettings({ wallDarkHex: v })}
+                />
+                <ColorSwatchInput
+                  label="Mortar"
+                  value={settings.wallMortarHex}
+                  onChange={(v) => updateSettings({ wallMortarHex: v })}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
+                <EditableSlider
+                  label="Wall Thickness / Snake Inset (px)"
+                  value={settings.wallThickness}
+                  min={0}
+                  max={96}
+                  step={1}
+                  decimals={0}
+                  accentClass="accent-[#B8B2A6]"
+                  onChange={(v) => updateSettings({ wallThickness: Math.max(0, Math.min(140, v)) })}
+                />
+                <EditableSlider
+                  label="Cobble Stone Size (px)"
+                  value={settings.wallCobbleScale}
+                  min={10}
+                  max={44}
+                  step={1}
+                  decimals={0}
+                  accentClass="accent-[#B8B2A6]"
+                  onChange={(v) => updateSettings({ wallCobbleScale: Math.max(10, Math.min(56, v)) })}
+                />
+                <EditableSlider
+                  label="Mortar Seam Width (px)"
+                  value={settings.wallMortarWidth}
+                  min={0.5}
+                  max={4.5}
+                  step={0.1}
+                  decimals={1}
+                  accentClass="accent-[#B8B2A6]"
+                  onChange={(v) => updateSettings({ wallMortarWidth: Math.max(0.4, Math.min(5.0, v)) })}
+                />
+                <EditableSlider
+                  label="Granite Mineral Speckles"
+                  value={settings.wallSpeckleStrength}
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  decimals={2}
+                  accentClass="accent-[#B8B2A6]"
+                  onChange={(v) => updateSettings({ wallSpeckleStrength: Math.max(0, Math.min(1, v)) })}
+                />
+                <EditableSlider
+                  label="Stone & Inner Lip Bevel"
+                  value={settings.wallBevelStrength}
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  decimals={2}
+                  accentClass="accent-[#B8B2A6]"
+                  onChange={(v) => updateSettings({ wallBevelStrength: Math.max(0, Math.min(1, v)) })}
+                />
+                <EditableSlider
+                  label="Wall Seed"
+                  value={settings.wallSeed}
+                  min={1}
+                  max={999}
+                  step={1}
+                  decimals={0}
+                  accentClass="accent-[#B8B2A6]"
+                  onChange={(v) => updateSettings({ wallSeed: Math.max(1, Math.round(v)) })}
+                />
+              </div>
+
+              <div className="pt-2 border-t border-[#D8BC87]/12 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#DCD7CE]">
+                    Wall-to-Floor Fake Occlusion Shading
+                  </h4>
+                  <span className="text-[10px] text-[#8E7F6E]">
+                    Baked contact shadow where substrate meets wall base (0 ms/frame)
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
+                  <EditableSlider
+                    label="Occlusion Shadow Depth (px)"
+                    value={settings.wallOcclusionDepth}
+                    min={0}
+                    max={72}
+                    step={1}
+                    decimals={0}
+                    accentClass="accent-[#B8B2A6]"
+                    onChange={(v) => updateSettings({ wallOcclusionDepth: Math.max(0, Math.min(96, v)) })}
+                  />
+                  <EditableSlider
+                    label="Occlusion Shadow Opacity"
+                    value={settings.wallOcclusionOpacity}
+                    min={0}
+                    max={0.9}
+                    step={0.02}
+                    decimals={2}
+                    accentClass="accent-[#B8B2A6]"
+                    onChange={(v) => updateSettings({ wallOcclusionOpacity: Math.max(0, Math.min(0.92, v)) })}
                   />
                 </div>
               </div>
