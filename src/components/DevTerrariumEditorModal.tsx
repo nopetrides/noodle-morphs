@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Dices, Lamp, Moon, RotateCcw, Sun, Trees, X } from 'lucide-react';
+import { Check, Copy, Dices, Lamp, Layers, Moon, RotateCcw, Sun, Trees, X } from 'lucide-react';
 import { createWildTypeGenotype, evaluatePhenotype, makeGenotype } from '../game/genetics';
 import { createSeededPreviewSpine } from '../game/renderScheduler';
 import { renderProceduralSnake } from '../game/snakeRenderer';
@@ -17,6 +17,13 @@ import { EditableSlider } from './EditableSlider';
 interface DevTerrariumEditorModalProps {
   onClose: () => void;
 }
+
+type TerrariumEditorTab = 'substrate' | 'lighting';
+
+const EDITOR_TABS: Array<{ id: TerrariumEditorTab; label: string; description: string }> = [
+  { id: 'substrate', label: 'Substrate', description: 'Procedural wood chips & loose mulch' },
+  { id: 'lighting', label: 'Lighting', description: '1-pass basking lamp, shade & night' },
+];
 
 const PREVIEW_W = 560;
 const PREVIEW_H = 200;
@@ -46,6 +53,7 @@ function ColorSwatchInput({ label, value, onChange }: ColorSwatchInputProps) {
 
 export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProps) {
   const [settings, setSettingsState] = useState<TerrariumSettings>(() => getTerrariumSettings());
+  const [activeTab, setActiveTab] = useState<TerrariumEditorTab>('substrate');
   const [previewLampOn, setPreviewLampOn] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
   const [draggingLamp, setDraggingLamp] = useState<boolean>(false);
@@ -338,10 +346,48 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
             </div>
           </div>
 
-          {/* Two-column tuning controls */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Left: Wood Chips Substrate */}
-            <section className="rounded-xl bg-[#16110D]/75 border border-[#D8BC87]/18 p-3.5 space-y-3">
+          {/* Category Tabs (extensible for future Walls, Wall Decor, and Internal Props tabs) */}
+          <div
+            role="tablist"
+            aria-label="Terrarium editor sections"
+            className="flex flex-wrap items-center gap-1.5 border-b border-[#D8BC87]/18 pb-2.5"
+          >
+            {EDITOR_TABS.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  data-testid={`terrarium-tab-${tab.id}`}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    isActive
+                      ? tab.id === 'substrate'
+                        ? 'bg-[#253321] text-[#C6ECA8] border border-[#72A85A]/55'
+                        : 'bg-[#362816] text-[#F8DF9D] border border-[#D9A754]/55'
+                      : 'bg-[#16110D]/80 text-[#A89884] hover:text-[#EAE0CE] border border-[#D8BC87]/15 hover:border-[#D8BC87]/30'
+                  }`}
+                >
+                  {tab.id === 'substrate' ? (
+                    <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Lamp className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Active Tab Panel */}
+          {activeTab === 'substrate' && (
+            <section
+              role="tabpanel"
+              aria-label="Substrate settings"
+              className="rounded-xl bg-[#16110D]/75 border border-[#D8BC87]/18 p-4 space-y-3.5"
+            >
               <div className="flex items-center justify-between gap-2 border-b border-[#D8BC87]/12 pb-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[#B7E49E]">
                   Wood Chips Substrate
@@ -357,7 +403,7 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <ColorSwatchInput
                   label="Soil Base"
                   value={settings.soilBaseHex}
@@ -380,7 +426,7 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                 />
               </div>
 
-              <div className="space-y-2.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
                 <EditableSlider
                   label="Chip Density"
                   value={settings.chipDensity}
@@ -391,28 +437,6 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                   accentClass="accent-[#8CC972]"
                   onChange={(v) => updateSettings({ chipDensity: Math.max(0.2, Math.min(2.5, v)) })}
                 />
-                <div className="grid grid-cols-2 gap-3">
-                  <EditableSlider
-                    label="Min Length (px)"
-                    value={settings.chipSizeMin}
-                    min={5}
-                    max={30}
-                    step={1}
-                    decimals={0}
-                    accentClass="accent-[#8CC972]"
-                    onChange={(v) => updateSettings({ chipSizeMin: Math.max(4, Math.min(40, v)) })}
-                  />
-                  <EditableSlider
-                    label="Max Length (px)"
-                    value={settings.chipSizeMax}
-                    min={10}
-                    max={60}
-                    step={1}
-                    decimals={0}
-                    accentClass="accent-[#8CC972]"
-                    onChange={(v) => updateSettings({ chipSizeMax: Math.max(6, Math.min(72, v)) })}
-                  />
-                </div>
                 <EditableSlider
                   label="Chip Aspect (L:W)"
                   value={settings.chipAspect}
@@ -422,6 +446,26 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                   decimals={2}
                   accentClass="accent-[#8CC972]"
                   onChange={(v) => updateSettings({ chipAspect: Math.max(1.0, Math.min(5.0, v)) })}
+                />
+                <EditableSlider
+                  label="Min Length (px)"
+                  value={settings.chipSizeMin}
+                  min={5}
+                  max={30}
+                  step={1}
+                  decimals={0}
+                  accentClass="accent-[#8CC972]"
+                  onChange={(v) => updateSettings({ chipSizeMin: Math.max(4, Math.min(40, v)) })}
+                />
+                <EditableSlider
+                  label="Max Length (px)"
+                  value={settings.chipSizeMax}
+                  min={10}
+                  max={60}
+                  step={1}
+                  decimals={0}
+                  accentClass="accent-[#8CC972]"
+                  onChange={(v) => updateSettings({ chipSizeMax: Math.max(6, Math.min(72, v)) })}
                 />
                 <EditableSlider
                   label="Wood Grain Strength"
@@ -455,9 +499,14 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                 />
               </div>
             </section>
+          )}
 
-            {/* Right: 1-Pass Basking & Ambient Lighting */}
-            <section className="rounded-xl bg-[#16110D]/75 border border-[#D8BC87]/18 p-3.5 space-y-3">
+          {activeTab === 'lighting' && (
+            <section
+              role="tabpanel"
+              aria-label="Lighting settings"
+              className="rounded-xl bg-[#16110D]/75 border border-[#D8BC87]/18 p-4 space-y-3.5"
+            >
               <div className="flex items-center justify-between gap-2 border-b border-[#D8BC87]/12 pb-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F5D692]">
                   1-Pass Basking &amp; Ambient Lighting
@@ -483,29 +532,27 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                 />
               </div>
 
-              <div className="space-y-2.5 text-xs">
-                <div className="grid grid-cols-2 gap-3">
-                  <EditableSlider
-                    label="Lamp X"
-                    value={settings.lampX}
-                    min={0.05}
-                    max={0.95}
-                    step={0.01}
-                    decimals={2}
-                    accentClass="accent-[#E8B85C]"
-                    onChange={(v) => updateSettings({ lampX: Math.max(0, Math.min(1, v)) })}
-                  />
-                  <EditableSlider
-                    label="Lamp Y"
-                    value={settings.lampY}
-                    min={0.05}
-                    max={0.95}
-                    step={0.01}
-                    decimals={2}
-                    accentClass="accent-[#E8B85C]"
-                    onChange={(v) => updateSettings({ lampY: Math.max(0, Math.min(1, v)) })}
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
+                <EditableSlider
+                  label="Lamp X"
+                  value={settings.lampX}
+                  min={0.05}
+                  max={0.95}
+                  step={0.01}
+                  decimals={2}
+                  accentClass="accent-[#E8B85C]"
+                  onChange={(v) => updateSettings({ lampX: Math.max(0, Math.min(1, v)) })}
+                />
+                <EditableSlider
+                  label="Lamp Y"
+                  value={settings.lampY}
+                  min={0.05}
+                  max={0.95}
+                  step={0.01}
+                  decimals={2}
+                  accentClass="accent-[#E8B85C]"
+                  onChange={(v) => updateSettings({ lampY: Math.max(0, Math.min(1, v)) })}
+                />
                 <EditableSlider
                   label="Lamp Cone Radius"
                   value={settings.lampRadius}
@@ -558,7 +605,7 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                 />
               </div>
             </section>
-          </div>
+          )}
         </div>
       </div>
     </div>
