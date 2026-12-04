@@ -18,17 +18,13 @@ import {
   hitTestSpine,
   stepSpine,
 } from '../game/spine';
+import { createSubstrateWarper, type SubstrateWarper } from '../game/substrateWarp';
 import {
   buildTerrariumLightingStyles,
-  createLooseChipField,
   getTerrariumSettings,
-  type LooseChipField,
-  nudgeLooseChipsAtPoint,
-  renderLooseChipField,
   renderProceduralWoodChips,
   subscribeTerrariumSettings,
   type TerrariumSettings,
-  updateLooseChipField,
 } from '../game/terrariumTheme';
 import type { GamePhase, SnakeEntity, SnakeMotionMode, SnakeSpine } from '../game/types';
 import { recordTerrariumFrame } from '../platform/desktopBridge';
@@ -92,6 +88,7 @@ export function TerrariumCanvas({
   onSelectSnake,
   onTapSubstrate,
 }: TerrariumCanvasProps) {
+  const warpCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [terrariumSettings, setTerrariumSettingsState] = useState<TerrariumSettings>(() =>
@@ -156,6 +153,7 @@ export function TerrariumCanvas({
   ]);
 
   useEffect(() => {
+    const warpCanvas = warpCanvasRef.current;
     const staticCanvas = staticCanvasRef.current;
     const liveCanvas = liveCanvasRef.current;
     if (!staticCanvas || !liveCanvas) return;
@@ -163,6 +161,10 @@ export function TerrariumCanvas({
     const sctx = staticCanvas.getContext('2d');
     const ctx = liveCanvas.getContext('2d');
     if (!sctx || !ctx) return;
+
+    const warper: SubstrateWarper | null = warpCanvas ? createSubstrateWarper(warpCanvas) : null;
+    const substrateBuffer = warper ? document.createElement('canvas') : null;
+    const substrateCtx = substrateBuffer ? substrateBuffer.getContext('2d') : null;
 
     let viewport = computeTerrariumViewport(
       liveCanvas.clientWidth || window.innerWidth,
@@ -213,6 +215,14 @@ export function TerrariumCanvas({
 
       if (worldChanged || dpr !== nextDpr || staticCanvas.width !== pw || staticCanvas.height !== ph) {
         dpr = nextDpr;
+        if (warpCanvas) {
+          warpCanvas.width = pw;
+          warpCanvas.height = ph;
+        }
+        if (substrateBuffer) {
+          substrateBuffer.width = pw;
+          substrateBuffer.height = ph;
+        }
         staticCanvas.width = pw;
         staticCanvas.height = ph;
         liveCanvas.width = pw;
@@ -548,10 +558,6 @@ export function TerrariumCanvas({
         inWater ? '#A8E6DF' : '#E7CFA1'
       );
 
-      if (!inWater) {
-        nudgeLooseChipsAtPoint(looseChipField, pt.x, pt.y, terrariumSettingsRef.current);
-      }
-
       for (const snake of displayed) {
         const sim = simMap.get(snake.id);
         if (!sim) continue;
@@ -578,22 +584,28 @@ export function TerrariumCanvas({
     liveCanvas.addEventListener('pointermove', handlePointerMove);
     liveCanvas.addEventListener('pointerdown', handlePointerDown);
 
-    let looseChipField: LooseChipField = { sprites: [], chips: [], width: 0, height: 0 };
-
     const rebuildStaticLayer = () => {
       const props = getPropsLayout();
       const pxScale = dpr * worldScale;
-      sctx.save();
-      sctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
 
       // 1. Pure-math procedural wood chips / cypress mulch floor
-      renderProceduralWoodChips(sctx, width, height, terrariumSettingsRef.current);
+      if (warper && substrateBuffer && substrateCtx) {
+        substrateCtx.save();
+        substrateCtx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
+        renderProceduralWoodChips(substrateCtx, width, height, terrariumSettingsRef.current);
+        substrateCtx.restore();
+        warper.uploadTexture(substrateBuffer);
 
-      // Rebuild pre-cached loose nudgeable surface chips (excluding slate rock & water bowl)
-      looseChipField = createLooseChipField(width, height, terrariumSettingsRef.current, [
-        { x: props.baskingSlate.x, y: props.baskingSlate.y, rx: props.baskingSlate.rx * 1.02, ry: props.baskingSlate.ry * 1.02 },
-        { x: props.waterBowl.x, y: props.waterBowl.y, rx: props.waterBowl.rx * 1.15, ry: props.waterBowl.ry * 1.15 },
-      ]);
+        // Keep staticCanvas transparent so warped wood chips show underneath rigid props
+        sctx.save();
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.clearRect(0, 0, staticCanvas.width, staticCanvas.height);
+        sctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
+      } else {
+        sctx.save();
+        sctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
+        renderProceduralWoodChips(sctx, width, height, terrariumSettingsRef.current);
+      }
 
       // 2. Organic Hand-Chiseled Basking Slate Rock
       sctx.save();
@@ -971,15 +983,14 @@ export function TerrariumCanvas({
 
       const displayed = snakesRef.current.filter((s) => s.onDisplay);
 
-      // Zero-physics loose surface chips: nudge outward around slithering snakes & draw underneath them
-      if (looseChipField.chips.length > 0) {
+      // GPU 1-quad inverse warp: parts the baked wood-chip bed smoothly around every snake silhouette
+      if (warper) {
         const activeSpines: SnakeSpine[] = [];
         for (const snake of displayed) {
           const sim = simMap.get(snake.id);
           if (sim) activeSpines.push(sim.spine);
         }
-        updateLooseChipField(looseChipField, activeSpines, dt, terrariumSettingsRef.current);
-        renderLooseChipField(ctx, looseChipField);
+        warper.render(width, height, activeSpines, terrariumSettingsRef.current);
       }
 
       for (const snake of displayed) {
@@ -1024,6 +1035,15 @@ export function TerrariumCanvas({
       liveCanvas.removeEventListener('pointermove', handlePointerMove);
       liveCanvas.removeEventListener('pointerdown', handlePointerDown);
       // Release full-viewport GPU backing stores cleanly on unmount
+      warper?.dispose();
+      if (warpCanvas) {
+        warpCanvas.width = 0;
+        warpCanvas.height = 0;
+      }
+      if (substrateBuffer) {
+        substrateBuffer.width = 0;
+        substrateBuffer.height = 0;
+      }
       staticCanvas.width = 0;
       staticCanvas.height = 0;
       liveCanvas.width = 0;
@@ -1035,6 +1055,11 @@ export function TerrariumCanvas({
 
   return (
     <div className="fixed inset-0 w-full h-full">
+      <canvas
+        ref={warpCanvasRef}
+        className="absolute inset-0 w-full h-full block pointer-events-none"
+        aria-hidden="true"
+      />
       <canvas
         ref={staticCanvasRef}
         className="absolute inset-0 w-full h-full block pointer-events-none"
