@@ -3941,6 +3941,49 @@ export function formatOddsLabel(probability: number, wasMutation = false): strin
   return `1 in ${denom} · ${pctStr}`;
 }
 
+export function buildHetKey(hetGenes?: readonly string[]): string {
+  if (!hetGenes || hetGenes.length === 0) return '';
+  return [...hetGenes]
+    .map((g) => g.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''))
+    .filter(Boolean)
+    .sort()
+    .join('+');
+}
+
+export function buildOutcomeKey(morphKey: string, hetGenes?: readonly string[]): string {
+  const hetKey = buildHetKey(hetGenes);
+  return hetKey ? `${morphKey}|het:${hetKey}` : morphKey;
+}
+
+/**
+ * Builds the full set of discovered visual morph keys and discovered het-variant keys
+ * (`<morphKey>|het:<hetKey>`) from persisted Morphdex discoveries plus currently owned snakes
+ * (so legacy saves that already own a Het snake immediately recognize that Het outcome).
+ */
+export function buildDiscoveredKeysSet(
+  discoveries: Record<string, MorphDiscovery>,
+  snakes?: readonly SnakeEntity[]
+): Set<string> {
+  const set = new Set<string>();
+  for (const [morphKey, disc] of Object.entries(discoveries)) {
+    set.add(morphKey);
+    if (disc.discoveredHets) {
+      for (const hetKey of disc.discoveredHets) {
+        if (hetKey) set.add(`${morphKey}|het:${hetKey}`);
+      }
+    }
+  }
+  if (snakes) {
+    for (const snake of snakes) {
+      const outcomeKey = buildOutcomeKey(snake.phenotype.morphKey, snake.phenotype.hetGenes);
+      if (outcomeKey !== snake.phenotype.morphKey) {
+        set.add(outcomeKey);
+      }
+    }
+  }
+  return set;
+}
+
 /**
  * Computes exact Punnett-square visual phenotype odds for any Sire × Dam pair.
  * Only iterates over polymorphic loci (where at least one parent carries a mutant allele)
@@ -4034,7 +4077,9 @@ export function computeBreedingPreview(
     string,
     {
       morphKey: string;
+      outcomeKey: string;
       morphName: string;
+      hetGenes: string[];
       probability: number;
       rarity: MorphRarity;
       includesUpsideDown: boolean;
@@ -4065,8 +4110,11 @@ export function computeBreedingPreview(
     const resolvedMod = modSynth.modAlleles;
     const pheno = evaluatePhenotype(resolvedGeno, 0.5, resolvedMod);
 
-    let bucketKey = pheno.morphKey;
+    const sortedHets = [...pheno.hetGenes].sort();
+    const outcomeKey = buildOutcomeKey(pheno.morphKey, sortedHets);
+    let bucketKey = outcomeKey;
     let displayMorphName = pheno.morphName;
+    let displayHets = sortedHets;
     let outcomeKind: BreedingOutcomeKind = 'mix';
     let synthesisTier: number | undefined;
     let synthesisResultLocus: LocusId | string | undefined;
@@ -4078,13 +4126,14 @@ export function computeBreedingPreview(
       const modRes = getModLocus(modSynth.recipe.resultFullId);
       const resCount = countAlleles(resolvedMod?.[modSynth.recipe.resultFullId] ?? [0, 0]);
       if (modRes && modRes.spec.mode === 'recessive' && resCount === 1) {
-        bucketKey = `synth:${modSynth.recipe.resultFullId}:het:${pheno.morphKey}`;
+        bucketKey = `synth:${modSynth.recipe.resultFullId}:het:${outcomeKey}`;
         displayMorphName =
           pheno.morphKey === 'normal'
             ? `Het ${modRes.spec.name}`
             : `${pheno.morphName} (Het ${modRes.spec.name})`;
+        displayHets = sortedHets.filter((h) => h !== modRes.spec.name);
       } else {
-        bucketKey = `synth:${modSynth.recipe.resultFullId}:${pheno.morphKey}`;
+        bucketKey = `synth:${modSynth.recipe.resultFullId}:${outcomeKey}`;
       }
     } else if (coreSynth.recipe) {
       outcomeKind = 'synthesis';
@@ -4094,13 +4143,14 @@ export function computeBreedingPreview(
       const resultCount = countAlleles(resolvedGeno[coreSynth.recipe.result]);
       if (resultDef.mode === 'recessive' && resultCount === 1) {
         // Keep recessive Het syntheses distinct from Classic Normal so players see the Synthesis callout!
-        bucketKey = `synth:${coreSynth.recipe.result}:het:${pheno.morphKey}`;
+        bucketKey = `synth:${coreSynth.recipe.result}:het:${outcomeKey}`;
         displayMorphName =
           pheno.morphKey === 'normal'
             ? `Het ${resultDef.name}`
             : `${pheno.morphName} (Het ${resultDef.name})`;
+        displayHets = sortedHets.filter((h) => h !== resultDef.name);
       } else {
-        bucketKey = `synth:${coreSynth.recipe.result}:${pheno.morphKey}`;
+        bucketKey = `synth:${coreSynth.recipe.result}:${outcomeKey}`;
       }
     } else if (
       isBlueEyedLeucistic(resolvedGeno) ||
@@ -4118,8 +4168,10 @@ export function computeBreedingPreview(
       existing.probability += out.prob;
     } else {
       byMorph.set(bucketKey, {
-        morphKey: coreSynth.recipe || modSynth.recipe ? pheno.morphKey : bucketKey,
+        morphKey: pheno.morphKey,
+        outcomeKey,
         morphName: displayMorphName,
+        hetGenes: displayHets,
         probability: out.prob,
         rarity: pheno.rarity,
         includesUpsideDown: pheno.isUpsideDown,
@@ -4139,14 +4191,17 @@ export function computeBreedingPreview(
           null
         : null;
       const resultKey = resultName ? resultName.toLowerCase().replace(/[^a-z0-9]+/g, '-') : null;
+      const isVisualDiscovered = discoveredKeys.has(entry.morphKey);
       const isDiscovered =
         entry.outcomeKind === 'synthesis' && resultKey
-          ? discoveredKeys.has(entry.morphKey) && (entry.morphKey !== 'normal' || discoveredKeys.has(resultKey))
-          : discoveredKeys.has(entry.morphKey);
+          ? discoveredKeys.has(entry.outcomeKey) &&
+            (entry.morphKey !== 'normal' || discoveredKeys.has(resultKey))
+          : discoveredKeys.has(entry.outcomeKey);
       return {
         ...entry,
         oddsLabel: formatOddsLabel(entry.probability, false),
         isDiscovered,
+        isVisualDiscovered,
       };
     });
 }
@@ -4671,6 +4726,7 @@ export function buildInitialDiscoveries(snakes: SnakeEntity[]): Record<string, M
   const map: Record<string, MorphDiscovery> = {};
   for (const snake of snakes) {
     const key = snake.phenotype.morphKey;
+    const hetKey = buildHetKey(snake.phenotype.hetGenes);
     if (!map[key]) {
       map[key] = {
         morphKey: key,
@@ -4688,9 +4744,16 @@ export function buildInitialDiscoveries(snakes: SnakeEntity[]): Record<string, M
             ? `${snake.sire.morphName} × ${snake.dam.morphName}`
             : 'Founder Lineage',
         tags: snake.phenotype.tags,
+        ...(hetKey ? { discoveredHets: [hetKey] } : {}),
       };
     } else {
       map[key].countHatched += 1;
+      if (hetKey) {
+        const existingHets = map[key].discoveredHets ?? [];
+        if (!existingHets.includes(hetKey)) {
+          map[key].discoveredHets = [...existingHets, hetKey];
+        }
+      }
     }
   }
   return map;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DesktopSmokeHud } from './components/DesktopSmokeHud';
 import { DevGeneEditorModal } from './components/DevGeneEditorModal';
+import { DevTerrariumEditorModal } from './components/DevTerrariumEditorModal';
 import { GalleryDrawer } from './components/GalleryDrawer';
 import { HatchRevealModal } from './components/HatchRevealModal';
 import { HissDepotIntroModal } from './components/HissDepotIntroModal';
@@ -57,6 +58,8 @@ import {
 import { DEV_GENE_EDITOR_ENABLED, DEV_TOOLS_ENABLED } from './game/env';
 import {
   breedClutch,
+  buildDiscoveredKeysSet,
+  buildHetKey,
   buildInitialDiscoveries,
   createRandomStarterPair,
   createTitleShowcaseSnakes,
@@ -195,6 +198,7 @@ export default function App() {
   const [devGeneEditorOpen, setDevGeneEditorOpen] = useState<boolean>(
     () => DEV_GENE_EDITOR_ENABLED
   );
+  const [devTerrariumEditorOpen, setDevTerrariumEditorOpen] = useState<boolean>(false);
   const [missingModPacks, setMissingModPacks] = useState<string[]>(() => {
     const candidate = autostartBoot?.state as { missingModPacks?: string[] } | undefined;
     return candidate?.missingModPacks ?? [];
@@ -1027,8 +1031,8 @@ export default function App() {
   const displayedCount = displayedIds.length;
 
   const discoveredKeys = useMemo(
-    () => new Set(Object.keys(discoveries)),
-    [discoveries]
+    () => buildDiscoveredKeysSet(discoveries, snakes),
+    [discoveries, snakes]
   );
 
   const soldMorphKeysSet = useMemo(
@@ -1258,12 +1262,17 @@ export default function App() {
   const archiveSnakeDiscovery = useCallback(
     (prev: Record<string, MorphDiscovery>, snake: SnakeEntity): Record<string, MorphDiscovery> => {
       const key = snake.phenotype.morphKey;
+      const hetKey = buildHetKey(snake.phenotype.hetGenes);
       if (prev[key]) {
+        const existingHets = prev[key].discoveredHets ?? [];
+        const nextHets =
+          hetKey && !existingHets.includes(hetKey) ? [...existingHets, hetKey] : prev[key].discoveredHets;
         return {
           ...prev,
           [key]: {
             ...prev[key],
             countHatched: prev[key].countHatched + 1,
+            ...(nextHets ? { discoveredHets: nextHets } : {}),
           },
         };
       }
@@ -1287,6 +1296,7 @@ export default function App() {
                 ? 'The Jean Pool'
                 : 'Founder Lineage',
           tags: snake.phenotype.tags,
+          ...(hetKey ? { discoveredHets: [hetKey] } : {}),
         },
       };
     },
@@ -1832,6 +1842,14 @@ export default function App() {
                 }
               : undefined
           }
+          onOpenDevTerrariumEditor={
+            DEV_TOOLS_ENABLED
+              ? () => {
+                  audioEngine.playSoftClick();
+                  setDevTerrariumEditorOpen(true);
+                }
+              : undefined
+          }
         />
       )}
 
@@ -2099,6 +2117,11 @@ export default function App() {
           onClose={() => setDevGeneEditorOpen(false)}
           onGenesSaved={handleBuiltinGenesSaved}
         />
+      )}
+
+      {/* Dev-Only Terrarium Substrate & Lighting Editor (Title Screen in dev builds) */}
+      {DEV_TOOLS_ENABLED && devTerrariumEditorOpen && (
+        <DevTerrariumEditorModal onClose={() => setDevTerrariumEditorOpen(false)} />
       )}
 
       {/* Phase 1.5 Desktop Smoke-Test Diagnostics Pill (renders only in Electron) */}

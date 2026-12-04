@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   breedClutch,
+  buildDiscoveredKeysSet,
+  buildInitialDiscoveries,
   carriesSpider,
   computeBreedingPreview,
   countAlleles,
@@ -330,4 +332,41 @@ test('Polygenic seed drives wide individual gene expression across pattern and p
   const belA = evaluatePhenotype(makeGenotype({ lesser: [1, 1] }), 0.11);
   const belB = evaluatePhenotype(makeGenotype({ lesser: [1, 1] }), 0.89);
   assert.equal(belA.palette.base, belB.palette.base);
+});
+
+test('Breeding preview splits Het carrier outcomes and tracks undiscovered Het combinations cleanly', () => {
+  const normal = createSimulatedSnake(makeGenotype({}), 0.3, new Set());
+  const hetInvert = createSimulatedSnake(makeGenotype({ invert: [1, 0] }), 0.4, new Set([normal.name]));
+  const visualInvert = createSimulatedSnake(makeGenotype({ invert: [1, 1] }), 0.5, new Set([normal.name, hetInvert.name]));
+
+  // Classic Normal x Het Inverted -> 2 distinct outcomes: 50% Classic Normal + 50% Classic Normal (Het Inverted)
+  const normalXHet = computeBreedingPreview(normal, hetInvert, new Set(['normal']));
+  assert.equal(normalXHet.length, 2);
+  const plainNormal = normalXHet.find((e) => e.outcomeKey === 'normal');
+  const normalHetInv = normalXHet.find((e) => e.outcomeKey === 'normal|het:inverted');
+  assert.ok(plainNormal, 'Expected plain Classic Normal outcome');
+  assert.ok(normalHetInv, 'Expected Classic Normal (Het Inverted) outcome');
+  assert.equal(plainNormal.isDiscovered, true);
+  assert.equal(normalHetInv.isDiscovered, false);
+  assert.equal(normalHetInv.isVisualDiscovered, true);
+  assert.deepEqual(normalHetInv.hetGenes, ['Inverted']);
+  assert.ok(Math.abs(plainNormal.probability - 0.5) < 1e-6);
+  assert.ok(Math.abs(normalHetInv.probability - 0.5) < 1e-6);
+
+  // Classic Normal x Visual Inverted -> 100% Classic Normal (Het Inverted), undiscovered until hatched/owned
+  const discBefore = buildInitialDiscoveries([normal, visualInvert]);
+  const keysBefore = buildDiscoveredKeysSet(discBefore, [normal, visualInvert]);
+  const normalXVis = computeBreedingPreview(normal, visualInvert, keysBefore);
+  assert.equal(normalXVis.length, 1);
+  assert.equal(normalXVis[0].outcomeKey, 'normal|het:inverted');
+  assert.equal(normalXVis[0].isDiscovered, false);
+  assert.equal(normalXVis[0].isVisualDiscovered, true);
+
+  // Once a Classic Normal (Het Inverted) is discovered, Morphdex visual count stays 2 while Het outcome becomes discovered
+  const discAfter = buildInitialDiscoveries([normal, visualInvert, hetInvert]);
+  assert.equal(Object.keys(discAfter).length, 2);
+  assert.deepEqual(discAfter.normal.discoveredHets, ['inverted']);
+  const keysAfter = buildDiscoveredKeysSet(discAfter, [normal, visualInvert, hetInvert]);
+  const normalXVisAfter = computeBreedingPreview(normal, visualInvert, keysAfter);
+  assert.equal(normalXVisAfter[0].isDiscovered, true);
 });

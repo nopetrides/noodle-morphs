@@ -22,6 +22,7 @@ import {
   type JeanPoolOffer,
 } from '../game/economy';
 import {
+  buildDiscoveredKeysSet,
   computeBreedingPreview,
   countAlleles,
   formatMutationOddsText,
@@ -136,7 +137,10 @@ export function GalleryDrawer({
   );
 
   const displayedCount = snakes.filter((s) => s.onDisplay).length;
-  const discoveredKeys = useMemo(() => new Set(Object.keys(discoveries)), [discoveries]);
+  const discoveredKeys = useMemo(
+    () => buildDiscoveredKeysSet(discoveries, snakes),
+    [discoveries, snakes]
+  );
   const soldMorphKeys = useMemo(() => new Set(economy.soldMorphKeys), [economy.soldMorphKeys]);
   const jeanPoolUnlocked = isJeanPoolUnlocked(economy, contentFlags);
   const hissDepotUnlocked = isHissDepotUnlocked(economy, contentFlags);
@@ -850,9 +854,12 @@ export function GalleryDrawer({
                 </div>
 
                 <div className="divide-y divide-[#D8BC87]/12">
-                  {visibleBreedingPreview.map((entry) => (
+                  {visibleBreedingPreview.map((entry) => {
+                    const hasHets = Boolean(entry.hetGenes && entry.hetGenes.length > 0);
+                    const revealVisual = entry.isDiscovered || (Boolean(entry.isVisualDiscovered) && hasHets);
+                    return (
                     <div
-                      key={`${entry.outcomeKind ?? 'mix'}:${entry.synthesisResultLocus ?? ''}:${entry.morphKey}`}
+                      key={`${entry.outcomeKind ?? 'mix'}:${entry.synthesisResultLocus ?? ''}:${entry.outcomeKey ?? entry.morphKey}`}
                       className="py-2.5 flex items-center justify-between gap-4 text-sm"
                     >
                       <div className="min-w-0 flex items-center flex-wrap gap-x-2 gap-y-0.5">
@@ -860,10 +867,29 @@ export function GalleryDrawer({
                           className={
                             entry.isDiscovered
                               ? 'font-medium text-[#F5EFE4]'
-                              : 'font-mono-code font-semibold tracking-wider text-[#E9C16E]'
+                              : revealVisual
+                                ? 'font-medium text-[#E9C16E]'
+                                : 'font-mono-code font-semibold tracking-wider text-[#E9C16E]'
                           }
                         >
-                          {entry.isDiscovered ? entry.morphName : '???'}
+                          {revealVisual ? (
+                            <>
+                              {entry.morphName}
+                              {hasHets && (
+                                <span
+                                  className={
+                                    entry.isDiscovered
+                                      ? ' text-[#B8A994] font-normal'
+                                      : ' text-[#E9C16E] font-normal'
+                                  }
+                                >
+                                  {` (Het ${entry.hetGenes!.join(', ')})`}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            '???'
+                          )}
                         </span>
                         {entry.outcomeKind === 'synthesis' && (
                           <span
@@ -897,7 +923,8 @@ export function GalleryDrawer({
                         </span>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {breedingPreview.length > 6 && (

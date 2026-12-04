@@ -11,6 +11,7 @@ import {
   hasTriplicateMorph,
 } from '../game/economy';
 import {
+  buildOutcomeKey,
   computeBreedingPreview,
   formatMutationOddsText,
   isLethalSpiderPairing,
@@ -122,6 +123,8 @@ export function HatchRevealModal({
     for (const egg of eggs) {
       if (egg.revealed) {
         merged.add(egg.snake.phenotype.morphKey);
+        const outcomeKey = buildOutcomeKey(egg.snake.phenotype.morphKey, egg.snake.phenotype.hetGenes);
+        merged.add(outcomeKey);
       }
     }
     return merged;
@@ -634,9 +637,12 @@ export function HatchRevealModal({
                   </div>
                   <div className="text-xs text-[#B9AA95] flex flex-wrap items-center gap-x-3 gap-y-1">
                     <span className="text-[#9E8F7B]">Expected odds:</span>
-                    {nextPairPreview.map((entry) => (
+                    {nextPairPreview.map((entry) => {
+                      const hasHets = Boolean(entry.hetGenes && entry.hetGenes.length > 0);
+                      const revealVisual = entry.isDiscovered || (Boolean(entry.isVisualDiscovered) && hasHets);
+                      return (
                       <span
-                        key={`${entry.outcomeKind ?? 'mix'}:${entry.synthesisResultLocus ?? ''}:${entry.morphKey}`}
+                        key={`${entry.outcomeKind ?? 'mix'}:${entry.synthesisResultLocus ?? ''}:${entry.outcomeKey ?? entry.morphKey}`}
                         className="tabular-nums"
                       >
                         {entry.outcomeKind === 'synthesis' && (
@@ -648,16 +654,23 @@ export function HatchRevealModal({
                           className={
                             entry.isDiscovered
                               ? 'text-[#EAE0CE]'
-                              : 'font-mono-code tracking-wider text-[#E9C16E]'
+                              : revealVisual
+                                ? 'text-[#E9C16E]'
+                                : 'font-mono-code tracking-wider text-[#E9C16E]'
                           }
                         >
-                          {entry.isDiscovered ? entry.morphName : '???'}
+                          {revealVisual
+                            ? hasHets
+                              ? `${entry.morphName} (Het ${entry.hetGenes!.join(', ')})`
+                              : entry.morphName
+                            : '???'}
                         </span>{' '}
                         <span className="font-mono-code text-[11px] text-[#CFAF74]">
                           {Math.round(entry.probability * 100)}%
                         </span>
                       </span>
-                    ))}
+                      );
+                    })}
                     {fullNextPairPreview.length > 4 && (
                       <button
                         type="button"

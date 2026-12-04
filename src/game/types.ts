@@ -450,15 +450,23 @@ export interface MorphDiscovery {
   sampleIsUpsideDown: boolean;
   parentLineageSummary: string;
   tags?: MorphTag[];
+  /** Sorted het-slug combinations discovered under this visual morph (e.g. 'inverted', 'albino+inverted') */
+  discoveredHets?: string[];
 }
 
 export interface BreedingOddsEntry {
   morphKey: string;
+  /** Unique bucket key distinguishing het variants (e.g. 'normal|het:inverted') from plain visuals ('normal') */
+  outcomeKey?: string;
   morphName: string;
+  /** Recessive het genes carried by this outcome (empty when none) */
+  hetGenes?: string[];
   probability: number;
   oddsLabel: string;
   rarity: MorphRarity;
   isDiscovered: boolean;
+  /** Whether the underlying visual morphKey itself is discovered (used to reveal known visual + new Het combos) */
+  isVisualDiscovered?: boolean;
   includesUpsideDown: boolean;
   outcomeKind?: BreedingOutcomeKind;
   synthesisTier?: number;

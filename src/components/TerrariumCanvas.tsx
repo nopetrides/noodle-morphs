@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getFrameRateSnapshot, subscribeFrameRate, subscribeFrameTick } from '../game/frameClock';
 import { terminateIdleSkinWorkers } from '../game/renderScheduler';
 import {
@@ -18,10 +18,15 @@ import {
   hitTestSpine,
   stepSpine,
 } from '../game/spine';
+import {
+  buildTerrariumLightingStyles,
+  getTerrariumSettings,
+  renderProceduralWoodChips,
+  subscribeTerrariumSettings,
+  type TerrariumSettings,
+} from '../game/terrariumTheme';
 import type { GamePhase, SnakeEntity, SnakeMotionMode, SnakeSpine } from '../game/types';
 import { recordTerrariumFrame } from '../platform/desktopBridge';
-
-import BACKDROP_SRC from '../assets/images/terrarium_floor_backdrop_1795521551353.jpg';
 
 interface SimSnake {
   id: string;
@@ -84,6 +89,22 @@ export function TerrariumCanvas({
 }: TerrariumCanvasProps) {
   const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [terrariumSettings, setTerrariumSettingsState] = useState<TerrariumSettings>(() =>
+    getTerrariumSettings()
+  );
+  const terrariumSettingsRef = useRef<TerrariumSettings>(terrariumSettings);
+  terrariumSettingsRef.current = terrariumSettings;
+  const markStaticDirtyRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return subscribeTerrariumSettings(() => {
+      const next = getTerrariumSettings();
+      terrariumSettingsRef.current = next;
+      setTerrariumSettingsState(next);
+      markStaticDirtyRef.current?.();
+      wakeLoopRef.current?.();
+    });
+  }, []);
 
   const snakesRef = useRef<SnakeEntity[]>(snakes);
   const selectedIdRef = useRef<string | null>(selectedSnakeId);
@@ -228,14 +249,10 @@ export function TerrariumCanvas({
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(liveCanvas);
 
-    // Load botanical vivarium backdrop
-    const backdropImg = new Image();
-    let backdropLoaded = false;
-    backdropImg.onload = () => {
-      backdropLoaded = true;
+    // Allow external Dev Terrarium Editor changes to trigger an immediate static floor re-bake
+    markStaticDirtyRef.current = () => {
       staticDirty = true;
     };
-    backdropImg.src = BACKDROP_SRC;
 
     // Pooled particle ring buffer (zero GC inside animation loop)
     const particles: Particle[] = Array.from({ length: PARTICLE_POOL_SIZE }, () => ({
@@ -558,40 +575,8 @@ export function TerrariumCanvas({
       sctx.save();
       sctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
 
-      // 1. Floor backdrop
-      if (backdropLoaded && backdropImg.naturalWidth > 0) {
-        const imgAspect = backdropImg.naturalWidth / backdropImg.naturalHeight;
-        const viewAspect = width / height;
-        let drawW = width;
-        let drawH = height;
-        let offsetX = 0;
-        let offsetY = 0;
-        if (viewAspect > imgAspect) {
-          drawH = width / imgAspect;
-          offsetY = (height - drawH) * 0.5;
-        } else {
-          drawW = height * imgAspect;
-          offsetX = (width - drawW) * 0.5;
-        }
-        sctx.drawImage(backdropImg, offsetX, offsetY, drawW, drawH);
-      } else {
-        const grad = sctx.createRadialGradient(
-          width * 0.45,
-          height * 0.45,
-          40,
-          width * 0.5,
-          height * 0.5,
-          Math.max(width, height) * 0.72
-        );
-        grad.addColorStop(0, '#463527');
-        grad.addColorStop(0.65, '#31251C');
-        grad.addColorStop(1, '#1E1813');
-        sctx.fillStyle = grad;
-        sctx.fillRect(0, 0, width, height);
-      }
-
-      sctx.fillStyle = heatLampRef.current ? 'rgba(20, 14, 10, 0.16)' : 'rgba(14, 16, 22, 0.36)';
-      sctx.fillRect(0, 0, width, height);
+      // 1. Pure-math procedural wood chips / cypress mulch floor
+      renderProceduralWoodChips(sctx, width, height, terrariumSettingsRef.current);
 
       // 2. Organic Hand-Chiseled Basking Slate Rock
       sctx.save();
@@ -709,37 +694,7 @@ export function TerrariumCanvas({
       sctx.fill();
       sctx.restore();
 
-      // 4. Warm golden basking lamp cone
-      if (heatLampRef.current) {
-        const lampGrad = sctx.createRadialGradient(
-          props.baskingSlate.x,
-          props.baskingSlate.y,
-          14,
-          props.baskingSlate.x,
-          props.baskingSlate.y,
-          Math.max(width, height) * 0.42
-        );
-        lampGrad.addColorStop(0, 'rgba(255, 206, 122, 0.22)');
-        lampGrad.addColorStop(0.45, 'rgba(240, 178, 84, 0.08)');
-        lampGrad.addColorStop(1, 'rgba(240, 178, 84, 0)');
-        sctx.fillStyle = lampGrad;
-        sctx.fillRect(0, 0, width, height);
-      }
-
-      // 5. Soft vivarium edge vignette
-      const vig = sctx.createRadialGradient(
-        width * 0.5,
-        height * 0.5,
-        Math.min(width, height) * 0.35,
-        width * 0.5,
-        height * 0.5,
-        Math.max(width, height) * 0.78
-      );
-      vig.addColorStop(0, 'rgba(0,0,0,0)');
-      vig.addColorStop(1, 'rgba(12, 9, 6, 0.44)');
-      sctx.fillStyle = vig;
-      sctx.fillRect(0, 0, width, height);
-
+      // 4. Lighting & edge vignette are now composited as a 1-pass GPU overlay over BOTH floor + snakes!
       sctx.restore();
       staticDirty = false;
       lastStaticLamp = heatLampRef.current;
@@ -1028,9 +983,9 @@ export function TerrariumCanvas({
       disposed = true;
       wakeLoopRef.current = null;
       applyQualityRef.current = null;
+      markStaticDirtyRef.current = null;
       mistBurstFnRef.current = null;
       unsubscribeFrameTick();
-      backdropImg.onload = null;
       resizeObserver.disconnect();
       unsubscribeFrameRate();
       staticCanvas.removeEventListener('contextlost', handleContextLost);
@@ -1047,6 +1002,8 @@ export function TerrariumCanvas({
     };
   }, []);
 
+  const lightingStyles = buildTerrariumLightingStyles(terrariumSettings, heatLampOn);
+
   return (
     <div className="fixed inset-0 w-full h-full">
       <canvas
@@ -1060,6 +1017,26 @@ export function TerrariumCanvas({
         className="absolute inset-0 w-full h-full block touch-none"
         aria-label="Interactive ball python terrarium"
       />
+      {/* 1-Pass GPU-Composited Ambient Shade / Night Dim / Vignette over BOTH floor + live snakes */}
+      <div
+        className="absolute inset-0 pointer-events-none transition-[background] duration-500"
+        style={{
+          background: lightingStyles.multiplyBackground,
+          mixBlendMode: 'multiply',
+        }}
+        aria-hidden="true"
+      />
+      {/* 1-Pass GPU-Composited Warm Basking Lamp Glow over BOTH floor + live snakes */}
+      {lightingStyles.screenBackground && (
+        <div
+          className="absolute inset-0 pointer-events-none transition-opacity duration-500"
+          style={{
+            background: lightingStyles.screenBackground,
+            mixBlendMode: 'screen',
+          }}
+          aria-hidden="true"
+        />
+      )}
     </div>
   );
 }

@@ -126,6 +126,28 @@ test('Valuation applies obvious First-Sale Bonus and Last-Two safety warnings ca
   assert.equal(warn.canSell, true);
   assert.equal(warn.hasWarning, true);
   assert.ok(warn.reasons.some((r) => r.includes('Pastel')));
+
+  // Even when 5 Classic Normal visuals exist, selling the ONLY Het Inverted carrier must warn (while plain Classic Normal is clean)
+  const normalGeno = makeGenotype({});
+  const normalPheno = evaluatePhenotype(normalGeno, 0.3);
+  const hetInvertGeno = makeGenotype({ invert: [1, 0] });
+  const hetInvertPheno = evaluatePhenotype(hetInvertGeno, 0.4);
+  const fiveNormals: SnakeEntity[] = [
+    { ...starters[0], id: 'n1', genotype: normalGeno, phenotype: normalPheno },
+    { ...starters[0], id: 'n2', genotype: normalGeno, phenotype: normalPheno },
+    { ...starters[0], id: 'n3', genotype: normalGeno, phenotype: normalPheno },
+    { ...starters[0], id: 'n4', genotype: normalGeno, phenotype: normalPheno },
+    { ...starters[0], id: 'het-inv', genotype: hetInvertGeno, phenotype: hetInvertPheno },
+  ];
+  const hetWarn = analyzeSaleWarnings(fiveNormals[4], fiveNormals, 'n1', 'n2');
+  assert.equal(hetWarn.canSell, true);
+  assert.equal(hetWarn.hasWarning, true);
+  assert.ok(hetWarn.reasons.some((r) => r.includes('Inverted (1 owned)')));
+
+  const plainNormalSale = analyzeSaleWarnings(fiveNormals[2], fiveNormals, 'n1', 'n2');
+  assert.equal(plainNormalSale.canSell, true);
+  assert.equal(plainNormalSale.hasWarning, false);
+  assert.equal(plainNormalSale.reasons.length, 0);
 });
 
 test('The Jean Pool only offers missing single-gene snakes, escalates price, and empties when all genes owned', () => {
@@ -219,11 +241,12 @@ test('Real-world ball python complexes (Black-Eyed Leucistic, Ivory, 8-Ball, Ban
     const hasLesser = pair.some((s) => s.genotype.lesser[0] + s.genotype.lesser[1] > 0);
     assert.equal(hasMojave && hasLesser, false);
 
-    // Both share 1 recessive Het -> always produces exactly 8 Mendelian visual outcomes
+    // Both share 1 recessive Het -> always produces 8 unique visual morphs split into 12 outcomes (4 non-het + 4 het + 4 visual recessive)
     assert.equal(pair[0].phenotype.hetGenes.length, 1);
     assert.deepEqual(pair[0].phenotype.hetGenes, pair[1].phenotype.hetGenes);
     const preview = computeBreedingPreview(pair[0], pair[1]);
-    assert.equal(preview.length, 8);
+    assert.equal(preview.length, 12);
+    assert.equal(new Set(preview.map((e) => e.morphKey)).size, 8);
   }
 });
 

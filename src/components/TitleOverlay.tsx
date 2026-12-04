@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FolderOpen, LogOut, Package, Play, PlusCircle, Wrench } from 'lucide-react';
+import { FolderOpen, LogOut, Package, Play, PlusCircle, Trees, Wrench } from 'lucide-react';
 import { getGameModeLabel } from '../game/contentFlags';
 import type { SaveSlotSummary } from '../game/storage';
 import { getDesktopBridge } from '../platform/desktopBridge';
@@ -13,6 +13,7 @@ interface TitleOverlayProps {
   onLoadGame: () => void;
   onOpenModPacks: () => void;
   onOpenDevGeneEditor?: () => void;
+  onOpenDevTerrariumEditor?: () => void;
 }
 
 export function TitleOverlay({
@@ -24,6 +25,7 @@ export function TitleOverlay({
   onLoadGame,
   onOpenModPacks,
   onOpenDevGeneEditor,
+  onOpenDevTerrariumEditor,
 }: TitleOverlayProps) {
   const [exitNotice, setExitNotice] = useState(false);
 
@@ -215,6 +217,21 @@ export function TitleOverlay({
                 <span>Dev Gene Editor</span>
               </span>
               <span className="text-[10px] font-mono-code text-[#E6BE70]">CORE &amp; FUN</span>
+            </button>
+          )}
+
+          {onOpenDevTerrariumEditor && (
+            <button
+              type="button"
+              data-testid="title-dev-terrarium-editor-btn"
+              onClick={onOpenDevTerrariumEditor}
+              className="w-full px-5 py-2.5 rounded-xl bg-[#1F2B1D]/95 hover:bg-[#2A3B27] text-[#D7F0C7] border border-[#72A85A]/45 font-semibold text-sm transition-all duration-150 cursor-pointer flex items-center justify-between gap-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#A5D68E]"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Trees className="w-4 h-4 text-[#A5D68E]" aria-hidden="true" />
+                <span>Dev Terrarium Editor</span>
+              </span>
+              <span className="text-[10px] font-mono-code text-[#A5D68E]">SUBSTRATE &amp; LIGHT</span>
             </button>
           )}
 
