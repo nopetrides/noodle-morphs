@@ -45,7 +45,13 @@ export function StarterPairModal({ pair, onConfirm, onReroll }: StarterPairModal
               </div>
 
               <div className="flex justify-center">
-                <MiniSnakeCanvas phenotype={snake.phenotype} width={250} height={94} animate />
+                <MiniSnakeCanvas
+                  phenotype={snake.phenotype}
+                  width={250}
+                  height={94}
+                  animate
+                  enableMagnifier
+                />
               </div>
 
               <div className="space-y-1 text-xs">

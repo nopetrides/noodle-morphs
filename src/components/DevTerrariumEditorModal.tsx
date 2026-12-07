@@ -10,15 +10,27 @@ import {
   Lamp,
   Layers,
   Moon,
+  Plus,
   RotateCcw,
   Save,
+  Sparkles,
   Sun,
+  Trash2,
   Trees,
   X,
 } from 'lucide-react';
 import { createWildTypeGenotype, evaluatePhenotype, makeGenotype } from '../game/genetics';
 import { createSeededPreviewSpine } from '../game/renderScheduler';
 import { renderProceduralSnake } from '../game/snakeRenderer';
+import {
+  PROP_TYPE_REGISTRY,
+  type PropAnchor,
+  type PropLayer,
+  renderDynamicTerrariumProps,
+  renderStaticTerrariumProps,
+  type TerrariumPropInstance,
+  type TerrariumPropType,
+} from '../game/terrariumProps';
 import {
   buildTerrariumLightingStyles,
   DEFAULT_TERRARIUM_SETTINGS,
@@ -29,6 +41,7 @@ import {
   setTerrariumSettings,
   TERRARIUM_SETTINGS_REL_PATH,
   type TerrariumSettings,
+  type TerrariumWallStyle,
 } from '../game/terrariumTheme';
 import { EditableSlider } from './EditableSlider';
 
@@ -36,7 +49,7 @@ interface DevTerrariumEditorModalProps {
   onClose: () => void;
 }
 
-type TerrariumEditorTab = 'substrate' | 'walls' | 'lighting';
+type TerrariumEditorTab = 'substrate' | 'walls' | 'props' | 'lighting';
 
 interface GitStatusInfo {
   loading: boolean;
@@ -49,6 +62,7 @@ interface GitStatusInfo {
 const EDITOR_TABS: Array<{ id: TerrariumEditorTab; label: string; description: string }> = [
   { id: 'substrate', label: 'Substrate', description: 'Procedural wood chips & GPU snake warp' },
   { id: 'walls', label: 'Walls', description: 'Granite cobble frame, movement bounds & occlusion' },
+  { id: 'props', label: 'Props', description: 'Shared base decor objects (rocks, bowls, foliage)' },
   { id: 'lighting', label: 'Lighting', description: '1-pass basking lamp, shade & night' },
 ];
 
@@ -84,6 +98,9 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
     ...DEFAULT_TERRARIUM_SETTINGS,
   }));
   const [activeTab, setActiveTab] = useState<TerrariumEditorTab>('substrate');
+  const [selectedPropId, setSelectedPropId] = useState<string>(
+    () => getTerrariumSettings().props[0]?.id ?? ''
+  );
   const [previewLampOn, setPreviewLampOn] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
@@ -135,6 +152,46 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
       return next;
     });
   }, []);
+
+  const updateProp = useCallback(
+    (propId: string, patch: Record<string, unknown>) => {
+      setSettingsState((prev) => {
+        const nextProps = prev.props.map((p) =>
+          p.id === propId ? ({ ...p, ...patch } as TerrariumPropInstance) : p
+        );
+        const next: TerrariumSettings = { ...prev, props: nextProps };
+        setTerrariumSettings(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleAddProp = useCallback((type: TerrariumPropType) => {
+    const id = `${type}_${Date.now().toString(36).slice(-4)}`;
+    const created = PROP_TYPE_REGISTRY[type].createDefault(id);
+    setSettingsState((prev) => {
+      const next: TerrariumSettings = { ...prev, props: [...prev.props, created] };
+      setTerrariumSettings(next);
+      return next;
+    });
+    setSelectedPropId(id);
+  }, []);
+
+  const handleRemoveProp = useCallback((propId: string) => {
+    setSettingsState((prev) => {
+      const nextProps = prev.props.filter((p) => p.id !== propId);
+      const next: TerrariumSettings = { ...prev, props: nextProps };
+      setTerrariumSettings(next);
+      setSelectedPropId((curr) => (curr === propId ? (nextProps[0]?.id ?? '') : curr));
+      return next;
+    });
+  }, []);
+
+  const selectedProp = useMemo(
+    () => settings.props.find((p) => p.id === selectedPropId) ?? settings.props[0] ?? null,
+    [settings.props, selectedPropId]
+  );
 
   const handleReset = () => {
     const fresh = resetTerrariumSettings();
@@ -210,8 +267,23 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
     // 1. Procedural wood chips floor
     renderProceduralWoodChips(ctx, PREVIEW_W, PREVIEW_H, settings);
 
-    // 2. Granite cobble enclosure walls + wall-to-floor occlusion (scaled proportionally to preview)
-    const previewWallScale = 0.6;
+    // 2. Static interior props (scaled down proportionally for preview box)
+    const previewWallScale = 0.55;
+    const previewWallInset = settings.wallEnabled ? settings.wallThickness * previewWallScale : 0;
+    const previewProps: TerrariumPropInstance[] = settings.props.map((p) => ({
+      ...p,
+      scale: p.scale * 0.48,
+    }));
+    renderStaticTerrariumProps(
+      ctx,
+      previewProps,
+      PREVIEW_W,
+      PREVIEW_H,
+      previewWallInset,
+      previewLampOn
+    );
+
+    // 3. Granite cobble enclosure walls + wall-to-floor occlusion (scaled proportionally to preview)
     renderProceduralTerrariumWalls(ctx, PREVIEW_W, PREVIEW_H, {
       ...settings,
       wallThickness: settings.wallThickness * previewWallScale,
@@ -219,7 +291,10 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
       wallOcclusionDepth: settings.wallOcclusionDepth * previewWallScale,
     });
 
-    // 3. Classic snake on the left (typically under basking lamp)
+    // 3b. Water caustics & shimmer (immediately above water bowl, below snakes)
+    renderDynamicTerrariumProps(ctx, previewProps, PREVIEW_W, PREVIEW_H, previewWallInset, 0, 'under_snakes');
+
+    // 4. Classic snake on the left (typically under basking lamp)
     ctx.save();
     ctx.translate(14, 10);
     renderProceduralSnake(ctx, previewSnakes.leftSpine, previewSnakes.classic, {
@@ -228,7 +303,7 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
     });
     ctx.restore();
 
-    // 4. Bright Pastel Pied snake on the right (typically in cool shade)
+    // 5. Bright Pastel Pied snake on the right (typically in cool shade)
     ctx.save();
     ctx.translate(PREVIEW_W * 0.45, 10);
     renderProceduralSnake(ctx, previewSnakes.rightSpine, previewSnakes.bright, {
@@ -236,31 +311,12 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
       selected: false,
     });
     ctx.restore();
+
+    // 6. Overhanging foliage (renders above snakes)
+    renderDynamicTerrariumProps(ctx, previewProps, PREVIEW_W, PREVIEW_H, previewWallInset, 0, 'over_snakes');
   }, [
-    settings.soilBaseHex,
-    settings.chipLightHex,
-    settings.chipMidHex,
-    settings.chipDarkHex,
-    settings.chipDensity,
-    settings.chipSizeMin,
-    settings.chipSizeMax,
-    settings.chipAspect,
-    settings.grainStrength,
-    settings.shadowOpacity,
-    settings.chipSeed,
-    settings.wallEnabled,
-    settings.wallThickness,
-    settings.wallLightHex,
-    settings.wallMidHex,
-    settings.wallDarkHex,
-    settings.wallMortarHex,
-    settings.wallCobbleScale,
-    settings.wallMortarWidth,
-    settings.wallSpeckleStrength,
-    settings.wallBevelStrength,
-    settings.wallOcclusionDepth,
-    settings.wallOcclusionOpacity,
-    settings.wallSeed,
+    settings,
+    previewLampOn,
     previewSnakes,
   ]);
 
@@ -269,7 +325,7 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
     [settings, previewLampOn]
   );
 
-  const updateLampFromPointer = useCallback(
+  const updatePreviewDragFromPointer = useCallback(
     (clientX: number, clientY: number) => {
       const wrap = previewWrapRef.current;
       if (!wrap) return;
@@ -277,18 +333,25 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
       if (rect.width <= 0 || rect.height <= 0) return;
       const nx = Math.max(0.05, Math.min(0.95, (clientX - rect.left) / rect.width));
       const ny = Math.max(0.05, Math.min(0.95, (clientY - rect.top) / rect.height));
-      updateSettings({
-        lampX: Math.round(nx * 100) / 100,
-        lampY: Math.round(ny * 100) / 100,
-      });
+      if (activeTab === 'props' && selectedProp && selectedProp.anchor === 'floor_norm') {
+        updateProp(selectedProp.id, {
+          x: Math.round(nx * 100) / 100,
+          y: Math.round(ny * 100) / 100,
+        });
+      } else {
+        updateSettings({
+          lampX: Math.round(nx * 100) / 100,
+          lampY: Math.round(ny * 100) / 100,
+        });
+      }
     },
-    [updateSettings]
+    [activeTab, selectedProp, updateProp, updateSettings]
   );
 
-  const isDirty = useMemo(() => {
-    const keys = Object.keys(savedSnapshot) as Array<keyof TerrariumSettings>;
-    return keys.some((k) => settings[k] !== savedSnapshot[k]);
-  }, [settings, savedSnapshot]);
+  const isDirty = useMemo(
+    () => JSON.stringify(settings) !== JSON.stringify(savedSnapshot),
+    [settings, savedSnapshot]
+  );
 
   return (
     <div
@@ -434,7 +497,9 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                 <Lamp className="w-3.5 h-3.5 text-[#F1CD82]" aria-hidden="true" />
                 <span>Live Preview</span>
                 <span className="text-[10px] text-[#8E7F6E] font-normal">
-                  (click or drag to move basking lamp)
+                  {activeTab === 'props' && selectedProp?.anchor === 'floor_norm'
+                    ? `(click or drag to move ${PROP_TYPE_REGISTRY[selectedProp.type].label})`
+                    : '(click or drag to move basking lamp)'}
                 </span>
               </span>
 
@@ -471,10 +536,10 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
               onPointerDown={(e) => {
                 e.currentTarget.setPointerCapture(e.pointerId);
                 setDraggingLamp(true);
-                updateLampFromPointer(e.clientX, e.clientY);
+                updatePreviewDragFromPointer(e.clientX, e.clientY);
               }}
               onPointerMove={(e) => {
-                if (draggingLamp) updateLampFromPointer(e.clientX, e.clientY);
+                if (draggingLamp) updatePreviewDragFromPointer(e.clientX, e.clientY);
               }}
               onPointerUp={() => setDraggingLamp(false)}
               onPointerCancel={() => setDraggingLamp(false)}
@@ -540,7 +605,9 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                         ? 'bg-[#253321] text-[#C6ECA8] border border-[#72A85A]/55'
                         : tab.id === 'walls'
                           ? 'bg-[#2B2A28] text-[#E6E2DA] border border-[#9E998E]/55'
-                          : 'bg-[#362816] text-[#F8DF9D] border border-[#D9A754]/55'
+                          : tab.id === 'props'
+                            ? 'bg-[#1D3032] text-[#A2ECE4] border border-[#56B8B0]/55'
+                            : 'bg-[#362816] text-[#F8DF9D] border border-[#D9A754]/55'
                       : 'bg-[#16110D]/80 text-[#A89884] hover:text-[#EAE0CE] border border-[#D8BC87]/15 hover:border-[#D8BC87]/30'
                   }`}
                 >
@@ -548,6 +615,8 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                     <Layers className="w-3.5 h-3.5" aria-hidden="true" />
                   ) : tab.id === 'walls' ? (
                     <BrickWall className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : tab.id === 'props' ? (
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                   ) : (
                     <Lamp className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
@@ -727,10 +796,29 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
               className="rounded-xl bg-[#16110D]/75 border border-[#D8BC87]/18 p-4 space-y-3.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D8BC87]/12 pb-2">
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-[#DCD7CE]">
-                    Granite Cobble Enclosure Walls
+                    Enclosure Walls
                   </h3>
+                  <div className="inline-flex rounded-lg bg-[#14100C] border border-[#D8BC87]/20 p-0.5 text-[11px]">
+                    {([
+                      ['raw_rock', 'Raw Rock Slabs'],
+                      ['cobblestone', 'Granite Cobble'],
+                    ] as Array<[TerrariumWallStyle, string]>).map(([styleId, label]) => (
+                      <button
+                        key={styleId}
+                        type="button"
+                        onClick={() => updateSettings({ wallStyle: styleId })}
+                        className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                          (settings.wallStyle ?? 'raw_rock') === styleId
+                            ? 'bg-[#35332F] text-[#F5EFE4] font-semibold'
+                            : 'text-[#9F917F] hover:text-[#EAE0CE]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                   <label className="inline-flex items-center gap-1.5 text-[11px] text-[#C8BAA5] cursor-pointer">
                     <input
                       type="checkbox"
@@ -780,51 +868,51 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                   label="Wall Thickness / Snake Inset (px)"
                   value={settings.wallThickness}
                   min={0}
+                  max={140}
+                  step={1}
+                  decimals={0}
+                  accentClass="accent-[#B8B2A6]"
+                  onChange={(v) => updateSettings({ wallThickness: Math.max(0, Math.min(180, v)) })}
+                />
+                <EditableSlider
+                  label="Rock / Cobble Scale (px)"
+                  value={settings.wallCobbleScale}
+                  min={6}
                   max={96}
                   step={1}
                   decimals={0}
                   accentClass="accent-[#B8B2A6]"
-                  onChange={(v) => updateSettings({ wallThickness: Math.max(0, Math.min(140, v)) })}
+                  onChange={(v) => updateSettings({ wallCobbleScale: Math.max(6, Math.min(120, v)) })}
                 />
                 <EditableSlider
-                  label="Cobble Stone Size (px)"
-                  value={settings.wallCobbleScale}
-                  min={10}
-                  max={44}
-                  step={1}
-                  decimals={0}
-                  accentClass="accent-[#B8B2A6]"
-                  onChange={(v) => updateSettings({ wallCobbleScale: Math.max(10, Math.min(56, v)) })}
-                />
-                <EditableSlider
-                  label="Mortar Seam Width (px)"
+                  label="Crevice / Mortar Depth"
                   value={settings.wallMortarWidth}
                   min={0.5}
-                  max={4.5}
+                  max={8.0}
                   step={0.1}
                   decimals={1}
                   accentClass="accent-[#B8B2A6]"
-                  onChange={(v) => updateSettings({ wallMortarWidth: Math.max(0.4, Math.min(5.0, v)) })}
+                  onChange={(v) => updateSettings({ wallMortarWidth: Math.max(0.3, Math.min(10.0, v)) })}
                 />
                 <EditableSlider
-                  label="Granite Mineral Speckles"
+                  label="Rock Micro-Grain / Speckles"
                   value={settings.wallSpeckleStrength}
                   min={0}
-                  max={1}
+                  max={1.5}
                   step={0.05}
                   decimals={2}
                   accentClass="accent-[#B8B2A6]"
-                  onChange={(v) => updateSettings({ wallSpeckleStrength: Math.max(0, Math.min(1, v)) })}
+                  onChange={(v) => updateSettings({ wallSpeckleStrength: Math.max(0, Math.min(1.5, v)) })}
                 />
                 <EditableSlider
-                  label="Stone & Inner Lip Bevel"
+                  label="3D Relief / Bevel Contrast"
                   value={settings.wallBevelStrength}
                   min={0}
-                  max={1}
+                  max={2.0}
                   step={0.05}
                   decimals={2}
                   accentClass="accent-[#B8B2A6]"
-                  onChange={(v) => updateSettings({ wallBevelStrength: Math.max(0, Math.min(1, v)) })}
+                  onChange={(v) => updateSettings({ wallBevelStrength: Math.max(0, Math.min(2.0, v)) })}
                 />
                 <EditableSlider
                   label="Wall Seed"
@@ -844,7 +932,7 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                     Wall-to-Floor Fake Occlusion Shading
                   </h4>
                   <span className="text-[10px] text-[#8E7F6E]">
-                    Baked contact shadow where substrate meets wall base (0 ms/frame)
+                    Baked contact shadow hugging the exact rock edge (0 ms/frame)
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
@@ -852,24 +940,385 @@ export function DevTerrariumEditorModal({ onClose }: DevTerrariumEditorModalProp
                     label="Occlusion Shadow Depth (px)"
                     value={settings.wallOcclusionDepth}
                     min={0}
-                    max={72}
+                    max={120}
                     step={1}
                     decimals={0}
                     accentClass="accent-[#B8B2A6]"
-                    onChange={(v) => updateSettings({ wallOcclusionDepth: Math.max(0, Math.min(96, v)) })}
+                    onChange={(v) => updateSettings({ wallOcclusionDepth: Math.max(0, Math.min(160, v)) })}
                   />
                   <EditableSlider
                     label="Occlusion Shadow Opacity"
                     value={settings.wallOcclusionOpacity}
                     min={0}
-                    max={0.9}
+                    max={0.95}
                     step={0.02}
                     decimals={2}
                     accentClass="accent-[#B8B2A6]"
-                    onChange={(v) => updateSettings({ wallOcclusionOpacity: Math.max(0, Math.min(0.92, v)) })}
+                    onChange={(v) => updateSettings({ wallOcclusionOpacity: Math.max(0, Math.min(0.95, v)) })}
                   />
                 </div>
               </div>
+            </section>
+          )}
+
+          {activeTab === 'props' && (
+            <section
+              role="tabpanel"
+              aria-label="Props settings"
+              className="rounded-xl bg-[#16110D]/75 border border-[#D8BC87]/18 p-4 space-y-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D8BC87]/12 pb-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#A2ECE4]">
+                  Placed Terrarium Props ({settings.props.length})
+                </h3>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['basking_rock', 'water_feature', 'foliage'] as TerrariumPropType[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => handleAddProp(t)}
+                      className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#1D2D2E] hover:bg-[#273E40] text-[#B7F2EC] border border-[#56B8B0]/35 cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" aria-hidden="true" />
+                      <span>{PROP_TYPE_REGISTRY[t].label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Placed Prop Selector Pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {settings.props.map((p) => {
+                  const isSel = selectedProp?.id === p.id;
+                  const spec = PROP_TYPE_REGISTRY[p.type];
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelectedPropId(p.id)}
+                      className={`px-2.5 py-1 rounded-lg text-xs inline-flex items-center gap-1.5 cursor-pointer border transition-colors ${
+                        isSel
+                          ? 'bg-[#1E3335] text-[#D7F7F4] border-[#56B8B0]/65 font-semibold'
+                          : 'bg-[#1D1813] text-[#B8AA96] hover:text-[#EAE0CE] border-[#D8BC87]/18'
+                      } ${!p.enabled ? 'opacity-55 line-through' : ''}`}
+                    >
+                      <span>{spec.label}</span>
+                      <span className="text-[10px] font-mono-code opacity-70">{p.anchor === 'floor_norm' ? 'floor' : p.anchor.replace('corner_', '')}</span>
+                    </button>
+                  );
+                })}
+                {settings.props.length === 0 && (
+                  <p className="text-xs text-[#9E8F7B]">
+                    No props placed. Use the + buttons above to add a default prop.
+                  </p>
+                )}
+              </div>
+
+              {/* Selected Prop Inspector */}
+              {selectedProp && (() => {
+                const spec = PROP_TYPE_REGISTRY[selectedProp.type];
+                const sameTypeCount = settings.props.filter((p) => p.type === selectedProp.type).length;
+                return (
+                  <div className="pt-2 border-t border-[#D8BC87]/12 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-semibold text-[#F5EFE4]">{spec.label}</span>
+                        <span className="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-[#221D17] text-[#B8AA96] border border-[#D8BC87]/20">
+                          {sameTypeCount} placed · base limit {spec.baseLimit} (max {spec.maxUpgradedLimit})
+                        </span>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-[#C8BAA5] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedProp.enabled}
+                            onChange={(e) => updateProp(selectedProp.id, { enabled: e.target.checked })}
+                            className="accent-[#56B8B0] cursor-pointer"
+                          />
+                          <span>Enabled</span>
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveProp(selectedProp.id)}
+                        className="px-2 py-1 rounded text-[11px] bg-[#3A1E1C] hover:bg-[#4F2623] text-[#F5B4AE] border border-[#D96B61]/40 cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
+
+                    {/* Shared Base Placement & Layering */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <label className="space-y-1">
+                        <span className="text-[10px] text-[#A89884] uppercase tracking-wider">Anchor</span>
+                        <select
+                          value={selectedProp.anchor}
+                          onChange={(e) => {
+                            const nextAnchor = e.target.value as PropAnchor;
+                            const defaultsByCorner: Record<PropAnchor, { x: number; y: number; rotation: number }> = {
+                              floor_norm: { x: 0.5, y: 0.5, rotation: 0 },
+                              corner_tr: { x: 10, y: -10, rotation: 2.35 },
+                              corner_tl: { x: -10, y: -10, rotation: 0.78 },
+                              corner_br: { x: 10, y: 10, rotation: -2.35 },
+                              corner_bl: { x: -10, y: 10, rotation: -0.78 },
+                            };
+                            updateProp(selectedProp.id, {
+                              anchor: nextAnchor,
+                              ...defaultsByCorner[nextAnchor],
+                            });
+                          }}
+                          className="w-full px-2 py-1 rounded-lg bg-[#14100C] border border-[#D8BC87]/25 text-xs text-[#F5EFE4]"
+                        >
+                          <option value="floor_norm">Floor (0..1)</option>
+                          <option value="corner_tr">Top-Right Corner</option>
+                          <option value="corner_tl">Top-Left Corner</option>
+                          <option value="corner_br">Bottom-Right Corner</option>
+                          <option value="corner_bl">Bottom-Left Corner</option>
+                        </select>
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[10px] text-[#A89884] uppercase tracking-wider">Layer</span>
+                        <select
+                          value={selectedProp.layer}
+                          onChange={(e) => updateProp(selectedProp.id, { layer: e.target.value as PropLayer })}
+                          className="w-full px-2 py-1 rounded-lg bg-[#14100C] border border-[#D8BC87]/25 text-xs text-[#F5EFE4]"
+                        >
+                          <option value="under_snakes">Under Snakes</option>
+                          <option value="over_snakes">Over Snakes</option>
+                        </select>
+                      </label>
+                      <div className="col-span-2 flex items-end text-[11px] text-[#9E8F7B]">
+                        Affordances: <span className="ml-1 font-mono-code text-[#A2ECE4]">{spec.affordances.join(', ')}</span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
+                      <EditableSlider
+                        label={selectedProp.anchor === 'floor_norm' ? 'Position X (0..1)' : 'Corner Offset X (px)'}
+                        value={selectedProp.x}
+                        min={selectedProp.anchor === 'floor_norm' ? 0.05 : -80}
+                        max={selectedProp.anchor === 'floor_norm' ? 0.95 : 80}
+                        step={selectedProp.anchor === 'floor_norm' ? 0.01 : 1}
+                        decimals={selectedProp.anchor === 'floor_norm' ? 2 : 0}
+                        accentClass="accent-[#56B8B0]"
+                        onChange={(v) => updateProp(selectedProp.id, { x: v })}
+                      />
+                      <EditableSlider
+                        label={selectedProp.anchor === 'floor_norm' ? 'Position Y (0..1)' : 'Corner Offset Y (px)'}
+                        value={selectedProp.y}
+                        min={selectedProp.anchor === 'floor_norm' ? 0.05 : -80}
+                        max={selectedProp.anchor === 'floor_norm' ? 0.95 : 80}
+                        step={selectedProp.anchor === 'floor_norm' ? 0.01 : 1}
+                        decimals={selectedProp.anchor === 'floor_norm' ? 2 : 0}
+                        accentClass="accent-[#56B8B0]"
+                        onChange={(v) => updateProp(selectedProp.id, { y: v })}
+                      />
+                      <EditableSlider
+                        label="Scale"
+                        value={selectedProp.scale}
+                        min={0.4}
+                        max={2.0}
+                        step={0.05}
+                        decimals={2}
+                        accentClass="accent-[#56B8B0]"
+                        onChange={(v) => updateProp(selectedProp.id, { scale: Math.max(0.3, Math.min(2.5, v)) })}
+                      />
+                      <EditableSlider
+                        label="Rotation (rad)"
+                        value={selectedProp.rotation}
+                        min={-3.14}
+                        max={3.14}
+                        step={0.05}
+                        decimals={2}
+                        accentClass="accent-[#56B8B0]"
+                        onChange={(v) => updateProp(selectedProp.id, { rotation: v })}
+                      />
+                      <EditableSlider
+                        label="Substrate Embed (Mulch Warp)"
+                        value={selectedProp.embedStrength}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        decimals={2}
+                        accentClass="accent-[#56B8B0]"
+                        onChange={(v) => updateProp(selectedProp.id, { embedStrength: Math.max(0, Math.min(1, v)) })}
+                      />
+                      <EditableSlider
+                        label="Drop Shadow Opacity"
+                        value={selectedProp.shadowOpacity}
+                        min={0}
+                        max={0.9}
+                        step={0.02}
+                        decimals={2}
+                        accentClass="accent-[#56B8B0]"
+                        onChange={(v) => updateProp(selectedProp.id, { shadowOpacity: Math.max(0, Math.min(0.9, v)) })}
+                      />
+                    </div>
+
+                    {/* Derived Type-Specific Controls */}
+                    {selectedProp.type === 'basking_rock' && (
+                      <div className="pt-2 border-t border-[#D8BC87]/12 space-y-2.5">
+                        <div className="grid grid-cols-3 gap-2">
+                          <ColorSwatchInput
+                            label="Warm Top"
+                            value={selectedProp.warmHex}
+                            onChange={(v) => updateProp(selectedProp.id, { warmHex: v })}
+                          />
+                          <ColorSwatchInput
+                            label="Mid Stone"
+                            value={selectedProp.midHex}
+                            onChange={(v) => updateProp(selectedProp.id, { midHex: v })}
+                          />
+                          <ColorSwatchInput
+                            label="Dark Base"
+                            value={selectedProp.darkHex}
+                            onChange={(v) => updateProp(selectedProp.id, { darkHex: v })}
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-2 text-xs">
+                          <EditableSlider
+                            label="Width (rx)"
+                            value={selectedProp.rx}
+                            min={40}
+                            max={180}
+                            step={2}
+                            decimals={0}
+                            accentClass="accent-[#56B8B0]"
+                            onChange={(v) => updateProp(selectedProp.id, { rx: Math.max(20, v) })}
+                          />
+                          <EditableSlider
+                            label="Height (ry)"
+                            value={selectedProp.ry}
+                            min={30}
+                            max={140}
+                            step={2}
+                            decimals={0}
+                            accentClass="accent-[#56B8B0]"
+                            onChange={(v) => updateProp(selectedProp.id, { ry: Math.max(20, v) })}
+                          />
+                          <EditableSlider
+                            label="Crack Strength"
+                            value={selectedProp.crackStrength}
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            decimals={2}
+                            accentClass="accent-[#56B8B0]"
+                            onChange={(v) => updateProp(selectedProp.id, { crackStrength: Math.max(0, Math.min(1, v)) })}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedProp.type === 'water_feature' && (
+                      <div className="pt-2 border-t border-[#D8BC87]/12 space-y-2.5">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <ColorSwatchInput
+                            label="Rim Light"
+                            value={selectedProp.rimLightHex}
+                            onChange={(v) => updateProp(selectedProp.id, { rimLightHex: v })}
+                          />
+                          <ColorSwatchInput
+                            label="Rim Dark"
+                            value={selectedProp.rimDarkHex}
+                            onChange={(v) => updateProp(selectedProp.id, { rimDarkHex: v })}
+                          />
+                          <ColorSwatchInput
+                            label="Water Light"
+                            value={selectedProp.waterLightHex}
+                            onChange={(v) => updateProp(selectedProp.id, { waterLightHex: v })}
+                          />
+                          <ColorSwatchInput
+                            label="Water Dark"
+                            value={selectedProp.waterDarkHex}
+                            onChange={(v) => updateProp(selectedProp.id, { waterDarkHex: v })}
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-2 text-xs">
+                          <EditableSlider
+                            label="Width (rx)"
+                            value={selectedProp.rx}
+                            min={30}
+                            max={140}
+                            step={2}
+                            decimals={0}
+                            accentClass="accent-[#56B8B0]"
+                            onChange={(v) => updateProp(selectedProp.id, { rx: Math.max(20, v) })}
+                          />
+                          <EditableSlider
+                            label="Height (ry)"
+                            value={selectedProp.ry}
+                            min={24}
+                            max={110}
+                            step={2}
+                            decimals={0}
+                            accentClass="accent-[#56B8B0]"
+                            onChange={(v) => updateProp(selectedProp.id, { ry: Math.max(18, v) })}
+                          />
+                          <EditableSlider
+                            label="Shimmer"
+                            value={selectedProp.shimmerStrength}
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            decimals={2}
+                            accentClass="accent-[#56B8B0]"
+                            onChange={(v) => updateProp(selectedProp.id, { shimmerStrength: Math.max(0, Math.min(1, v)) })}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedProp.type === 'foliage' && (
+                      <div className="pt-2 border-t border-[#D8BC87]/12 space-y-2.5">
+                        <div className="grid grid-cols-2 gap-2">
+                          <ColorSwatchInput
+                            label="Dark Leaf"
+                            value={selectedProp.leafDarkHex}
+                            onChange={(v) => updateProp(selectedProp.id, { leafDarkHex: v })}
+                          />
+                          <ColorSwatchInput
+                            label="Light Leaf"
+                            value={selectedProp.leafLightHex}
+                            onChange={(v) => updateProp(selectedProp.id, { leafLightHex: v })}
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-2 text-xs">
+                          <EditableSlider
+                            label="Frond Count"
+                            value={selectedProp.frondCount}
+                            min={1}
+                            max={5}
+                            step={1}
+                            decimals={0}
+                            accentClass="accent-[#56B8B0]"
+                            onChange={(v) => updateProp(selectedProp.id, { frondCount: Math.max(1, Math.min(5, Math.round(v))) })}
+                          />
+                          <EditableSlider
+                            label="Frond Length"
+                            value={selectedProp.frondLength}
+                            min={60}
+                            max={260}
+                            step={5}
+                            decimals={0}
+                            accentClass="accent-[#56B8B0]"
+                            onChange={(v) => updateProp(selectedProp.id, { frondLength: Math.max(40, v) })}
+                          />
+                          <EditableSlider
+                            label="Sway Amount"
+                            value={selectedProp.swayAmount}
+                            min={0}
+                            max={0.2}
+                            step={0.01}
+                            decimals={2}
+                            accentClass="accent-[#56B8B0]"
+                            onChange={(v) => updateProp(selectedProp.id, { swayAmount: Math.max(0, Math.min(0.25, v)) })}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </section>
           )}
 

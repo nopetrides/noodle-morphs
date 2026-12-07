@@ -1,3 +1,4 @@
+import type { PropWarpCapsule } from './terrariumProps';
 import type { TerrariumSettings } from './terrariumTheme';
 
 export interface WarpSpineSource {
@@ -10,7 +11,8 @@ export interface SubstrateWarper {
     worldWidth: number,
     worldHeight: number,
     spines: readonly WarpSpineSource[],
-    settings: TerrariumSettings
+    settings: TerrariumSettings,
+    propCapsules?: readonly PropWarpCapsule[]
   ) => void;
   dispose: () => void;
 }
@@ -220,13 +222,30 @@ export function createSubstrateWarper(canvas: HTMLCanvasElement): SubstrateWarpe
       worldWidth: number,
       worldHeight: number,
       spines: readonly WarpSpineSource[],
-      settings: TerrariumSettings
+      settings: TerrariumSettings,
+      propCapsules?: readonly PropWarpCapsule[]
     ) {
       if (!hasTexture || canvas.width === 0 || canvas.height === 0) return;
 
       let segCount = 0;
       const strength = Math.max(0, settings.warpStrength ?? 0);
       if (strength > 0.01) {
+        // Static embedded floor props first (rocks, water bowls sitting IN the mulch)
+        if (propCapsules) {
+          for (let p = 0; p < propCapsules.length && segCount < MAX_SEGMENTS; p++) {
+            const cap = propCapsules[p];
+            if (cap.strengthScale <= 0.02) continue;
+            const base = segCount * 4;
+            segABData[base] = cap.ax;
+            segABData[base + 1] = cap.ay;
+            segABData[base + 2] = cap.bx;
+            segABData[base + 3] = cap.by;
+            // Scale effective radius gently by embedStrength so embedded props part chips cleanly
+            segRadiusData[segCount] = cap.radius * (0.72 + 0.32 * cap.strengthScale);
+            segCount++;
+          }
+        }
+
         for (let s = 0; s < spines.length && segCount < MAX_SEGMENTS; s++) {
           const pts = spines[s].points;
           if (pts.length < 2) continue;

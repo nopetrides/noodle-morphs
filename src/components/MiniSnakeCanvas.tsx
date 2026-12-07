@@ -357,10 +357,8 @@ export function MiniSnakeCanvas({
         });
       };
 
-      // Pre-simulate enough gentle physics steps (~0.8ms total) to flush the ENTIRE 20-segment
-      // body & ground trail cleanly onto the live stepSpine trajectory (zero startup junction!)
-      const totalBodyLen = spine.segmentLength * (spine.points.length + 2);
-      const warmupSteps = Math.max(180, Math.min(300, Math.ceil((totalBodyLen / 28) * 60)));
+      // Light warmup to align the seeded body pose cleanly onto its live wander orbit without stalling egg reveals
+      const warmupSteps = 45;
       for (let i = 0; i < warmupSteps; i++) {
         stepPreview(1 / 60);
       }
@@ -409,14 +407,15 @@ export function MiniSnakeCanvas({
       };
     }
 
-    let accumMs = 0;
+    // Stagger initial accumulator per snake seed so multiple hatched cards don't all repaint on the same frame
+    let accumMs = (initialSeed % 1) * 24;
 
-    // Route animated preview through the single master rAF tick (capped at 20 FPS, synced to frameClock)
+    // Route animated preview through the single master rAF tick (~40 FPS for smooth slither, synced to frameClock)
     // Freezes snake pose while zoomed so the player can inspect details smoothly with cursor pan.
     const unsubscribeTick = subscribeFrameTick((_now, dtMs) => {
       if (isZoomedRef.current) return;
       accumMs += dtMs;
-      if (accumMs < 48) return;
+      if (accumMs < 24) return;
       const dt = Math.min(accumMs / 1000, 0.05);
       accumMs = 0;
       stepPreview!(dt);

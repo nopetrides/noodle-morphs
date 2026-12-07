@@ -157,6 +157,7 @@ export function JeanPoolPanel({
                       width={236}
                       height={90}
                       animate={false}
+                      enableMagnifier
                     />
                   </div>
 

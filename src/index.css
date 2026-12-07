@@ -142,8 +142,22 @@
   }
 }
 
+@keyframes eggCrackShake {
+  0% { transform: rotate(0deg) scale(1); }
+  15% { transform: rotate(-7deg) scale(1.04); }
+  32% { transform: rotate(8deg) scale(1.06); }
+  50% { transform: rotate(-9deg) scale(1.08); }
+  68% { transform: rotate(7deg) scale(1.1); }
+  85% { transform: rotate(-4deg) scale(1.12); }
+  100% { transform: rotate(0deg) scale(1.15); }
+}
+
 .animate-egg-wiggle {
   animation: eggWiggle 1.8s ease-in-out infinite;
+}
+
+.animate-egg-crack {
+  animation: eggCrackShake 340ms cubic-bezier(0.22, 0.8, 0.36, 1) infinite;
 }
 
 .animate-card-reveal {
@@ -190,6 +204,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-egg-wiggle,
+  .animate-egg-crack,
   .animate-shimmer,
   .animate-card-reveal,
   .animate-pointer-bob,

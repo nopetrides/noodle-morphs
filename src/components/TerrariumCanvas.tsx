@@ -20,6 +20,13 @@ import {
 } from '../game/spine';
 import { createSubstrateWarper, type SubstrateWarper } from '../game/substrateWarp';
 import {
+  buildPropWarpCapsules,
+  findPropByAffordance,
+  type PropWarpCapsule,
+  renderDynamicTerrariumProps,
+  renderStaticTerrariumProps,
+} from '../game/terrariumProps';
+import {
   buildTerrariumLightingStyles,
   getTerrariumSettings,
   renderProceduralTerrariumWalls,
@@ -95,6 +102,8 @@ export function TerrariumCanvas({
   const [terrariumSettings, setTerrariumSettingsState] = useState<TerrariumSettings>(() =>
     getTerrariumSettings()
   );
+  const [terrariumReady, setTerrariumReady] = useState(false);
+  const readySignaledRef = useRef(false);
   const terrariumSettingsRef = useRef<TerrariumSettings>(terrariumSettings);
   terrariumSettingsRef.current = terrariumSettings;
   const markStaticDirtyRef = useRef<(() => void) | null>(null);
@@ -324,22 +333,24 @@ export function TerrariumCanvas({
       );
     }
 
+    const getWallInset = () => {
+      const s = terrariumSettingsRef.current;
+      return s.wallEnabled ? Math.max(0, s.wallThickness ?? 40) : 0;
+    };
+
     const getPropsLayout = () => {
-      // Uniform prop scale preserves natural 1280×720 rock/dish aspect ratios even on narrow mobile portrait
+      const s = terrariumSettingsRef.current;
+      const wallInset = getWallInset();
+      const bask = findPropByAffordance(s.props, 'bask', width, height, wallInset);
+      const water = findPropByAffordance(s.props, 'drink', width, height, wallInset);
       const propScale = Math.max(0.72, Math.min(1, width / 760));
       return {
-        baskingSlate: {
-          x: width * 0.25,
-          y: height * 0.34,
-          rx: 110 * propScale,
-          ry: 63.36 * propScale,
-        },
-        waterBowl: {
-          x: width * 0.78,
-          y: height * 0.68,
-          rx: 82 * propScale,
-          ry: 54.72 * propScale,
-        },
+        baskingSlate: bask
+          ? { x: bask.world.x, y: bask.world.y, rx: bask.world.rx, ry: bask.world.ry }
+          : { x: width * 0.25, y: height * 0.34, rx: 108 * propScale, ry: 72 * propScale },
+        waterBowl: water
+          ? { x: water.world.x, y: water.world.y, rx: water.world.rx, ry: water.world.ry }
+          : { x: width * 0.78, y: height * 0.68, rx: 66 * propScale, ry: 50 * propScale },
         shadeHide: {
           x: width * 0.22,
           y: height * 0.73,
@@ -587,19 +598,22 @@ export function TerrariumCanvas({
     liveCanvas.addEventListener('pointermove', handlePointerMove);
     liveCanvas.addEventListener('pointerdown', handlePointerDown);
 
+    let propWarpCapsules: PropWarpCapsule[] = [];
+
     const rebuildStaticLayer = () => {
-      const props = getPropsLayout();
+      const s = terrariumSettingsRef.current;
+      const wallInset = getWallInset();
       const pxScale = dpr * worldScale;
 
       // 1. Pure-math procedural wood chips / cypress mulch floor
       if (warper && substrateBuffer && substrateCtx) {
         substrateCtx.save();
         substrateCtx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
-        renderProceduralWoodChips(substrateCtx, width, height, terrariumSettingsRef.current);
+        renderProceduralWoodChips(substrateCtx, width, height, s);
         substrateCtx.restore();
         warper.uploadTexture(substrateBuffer);
 
-        // Keep staticCanvas transparent so warped wood chips show underneath rigid props
+        // Keep staticCanvas transparent so warped wood chips show underneath rigid props & walls
         sctx.save();
         sctx.setTransform(1, 0, 0, 1, 0, 0);
         sctx.clearRect(0, 0, staticCanvas.width, staticCanvas.height);
@@ -607,170 +621,45 @@ export function TerrariumCanvas({
       } else {
         sctx.save();
         sctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
-        renderProceduralWoodChips(sctx, width, height, terrariumSettingsRef.current);
+        renderProceduralWoodChips(sctx, width, height, s);
       }
 
-      // 2. Organic Hand-Chiseled Basking Slate Rock
-      sctx.save();
-      sctx.translate(props.baskingSlate.x, props.baskingSlate.y);
-      sctx.rotate(-0.14);
-      const rx = props.baskingSlate.rx;
-      const ry = props.baskingSlate.ry;
-      const traceSlateShape = (scale = 1, ox = 0, oy = 0) => {
-        sctx.beginPath();
-        sctx.moveTo(ox - rx * 0.92 * scale, oy - ry * 0.18 * scale);
-        sctx.bezierCurveTo(
-          ox - rx * 0.72 * scale, oy - ry * 0.92 * scale,
-          ox + rx * 0.25 * scale, oy - ry * 1.02 * scale,
-          ox + rx * 0.85 * scale, oy - ry * 0.44 * scale
-        );
-        sctx.bezierCurveTo(
-          ox + rx * 1.06 * scale, oy + ry * 0.14 * scale,
-          ox + rx * 0.68 * scale, oy + ry * 0.95 * scale,
-          ox - rx * 0.14 * scale, oy + ry * 0.94 * scale
-        );
-        sctx.bezierCurveTo(
-          ox - rx * 0.82 * scale, oy + ry * 0.88 * scale,
-          ox - rx * 1.04 * scale, oy + ry * 0.32 * scale,
-          ox - rx * 0.92 * scale, oy - ry * 0.18 * scale
-        );
-        sctx.closePath();
-      };
+      // 2. Shared-base Static Interior Props (Basking Rock, Water Feature, etc. + substrate embed crease)
+      renderStaticTerrariumProps(sctx, s.props, width, height, wallInset, heatLampRef.current);
+      propWarpCapsules = buildPropWarpCapsules(s.props, width, height, wallInset);
 
-      // Ground shadow
-      traceSlateShape(1.03, 6, 8);
-      sctx.fillStyle = 'rgba(10, 8, 5, 0.48)';
-      sctx.fill();
+      // 3. Granite Cobble Enclosure Walls + Wall-to-Floor Fake Occlusion Shading
+      renderProceduralTerrariumWalls(sctx, width, height, s);
 
-      // Main weathered slate stone
-      const slateGrad = sctx.createLinearGradient(-rx, -ry, rx, ry);
-      slateGrad.addColorStop(0, heatLampRef.current ? '#787165' : '#585A5E');
-      slateGrad.addColorStop(0.55, heatLampRef.current ? '#5C564E' : '#45474B');
-      slateGrad.addColorStop(1, '#393632');
-      traceSlateShape(1, 0, 0);
-      sctx.fillStyle = slateGrad;
-      sctx.fill();
-      sctx.strokeStyle = 'rgba(20, 17, 13, 0.78)';
-      sctx.lineWidth = 2.2;
-      sctx.stroke();
-
-      // Painterly bevel top rim + mineral strata cracks
-      traceSlateShape(0.88, -2, -2);
-      sctx.strokeStyle = heatLampRef.current ? 'rgba(248, 224, 175, 0.18)' : 'rgba(215, 222, 232, 0.12)';
-      sctx.lineWidth = 1.6;
-      sctx.stroke();
-
-      sctx.strokeStyle = 'rgba(20, 16, 12, 0.28)';
-      sctx.lineWidth = 1.4;
-      sctx.beginPath();
-      sctx.moveTo(-rx * 0.62, -ry * 0.14);
-      sctx.quadraticCurveTo(-rx * 0.08, -ry * 0.34, rx * 0.56, -ry * 0.06);
-      sctx.moveTo(-rx * 0.46, ry * 0.28);
-      sctx.quadraticCurveTo(rx * 0.04, ry * 0.12, rx * 0.48, ry * 0.32);
-      sctx.stroke();
-
-      // Tiny moss tuft hugging lower-left slate edge
-      sctx.fillStyle = '#3B5C33';
-      sctx.beginPath();
-      sctx.arc(-rx * 0.78, ry * 0.44, 12, 0, Math.PI * 2);
-      sctx.arc(-rx * 0.64, ry * 0.56, 9, 0, Math.PI * 2);
-      sctx.fill();
-      sctx.restore();
-
-      // 3. Handcrafted Stoneware Terrarium Water Dish
-      sctx.save();
-      sctx.translate(props.waterBowl.x, props.waterBowl.y);
-      const wrx = props.waterBowl.rx;
-      const wry = props.waterBowl.ry;
-      sctx.fillStyle = 'rgba(10, 8, 6, 0.48)';
-      sctx.beginPath();
-      sctx.ellipse(5, 7, wrx * 1.05, wry * 1.05, 0, 0, Math.PI * 2);
-      sctx.fill();
-
-      // Earthy stoneware rim
-      const rimGrad = sctx.createLinearGradient(-wrx, -wry, wrx, wry);
-      rimGrad.addColorStop(0, '#A5927B');
-      rimGrad.addColorStop(0.5, '#7D6C5A');
-      rimGrad.addColorStop(1, '#54473B');
-      sctx.fillStyle = rimGrad;
-      sctx.beginPath();
-      sctx.ellipse(0, 0, wrx, wry, 0, 0, Math.PI * 2);
-      sctx.fill();
-      sctx.strokeStyle = '#241D17';
-      sctx.lineWidth = 2.2;
-      sctx.stroke();
-
-      // Subtle ceramic glaze speckles on rim
-      sctx.fillStyle = 'rgba(34, 26, 18, 0.28)';
-      for (let i = 0; i < 14; i++) {
-        const a = (i / 14) * Math.PI * 2;
-        sctx.beginPath();
-        sctx.arc(Math.cos(a) * wrx * 0.9, Math.sin(a) * wry * 0.9, 1.4, 0, Math.PI * 2);
-        sctx.fill();
-      }
-
-      // Inner recessed lip shadow
-      sctx.fillStyle = '#332B23';
-      sctx.beginPath();
-      sctx.ellipse(0, 0, wrx * 0.83, wry * 0.81, 0, 0, Math.PI * 2);
-      sctx.fill();
-
-      // Clear jade-teal water basin
-      const waterGrad = sctx.createRadialGradient(-wrx * 0.2, -wry * 0.2, 6, 0, 0, wrx * 0.82);
-      waterGrad.addColorStop(0, '#62A89F');
-      waterGrad.addColorStop(0.62, '#3D7873');
-      waterGrad.addColorStop(1, '#244A49');
-      sctx.fillStyle = waterGrad;
-      sctx.beginPath();
-      sctx.ellipse(1, 2, wrx * 0.79, wry * 0.76, 0, 0, Math.PI * 2);
-      sctx.fill();
-      sctx.restore();
-
-      // 4. Granite Cobble Enclosure Walls + Wall-to-Floor Fake Occlusion Shading
-      renderProceduralTerrariumWalls(sctx, width, height, terrariumSettingsRef.current);
-
-      // 5. Lighting & edge vignette are now composited as a 1-pass GPU overlay over BOTH floor + snakes!
+      // 4. Lighting & edge vignette are now composited as a 1-pass GPU overlay over BOTH floor + snakes!
       sctx.restore();
       staticDirty = false;
       lastStaticLamp = heatLampRef.current;
     };
 
-    const drawDynamicPropsAndFraming = (elapsedTotal: number) => {
-      const props = getPropsLayout();
-
-      // Subtle animated water shimmer crescent
-      ctx.save();
-      ctx.translate(props.waterBowl.x, props.waterBowl.y);
-      const shimmerShift = Math.sin(elapsedTotal * 1.5) * 3;
-      ctx.strokeStyle = 'rgba(220, 248, 244, 0.34)';
-      ctx.lineWidth = 2;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.arc(
-        -props.waterBowl.rx * 0.16 + shimmerShift,
-        -props.waterBowl.ry * 0.1,
-        props.waterBowl.ry * 0.42,
-        Math.PI * 1.05,
-        Math.PI * 1.55
+    const drawDynamicPropsLayer = (
+      elapsedTotal: number,
+      layer: 'under_snakes' | 'over_snakes'
+    ) => {
+      renderDynamicTerrariumProps(
+        ctx,
+        terrariumSettingsRef.current.props,
+        width,
+        height,
+        getWallInset(),
+        elapsedTotal,
+        layer
       );
-      ctx.stroke();
-      ctx.restore();
-
-      // Gently swaying overhanging fern fronds in top-right corner
-      const sway = Math.sin(elapsedTotal * 0.9) * 0.04;
-      ctx.save();
-      ctx.translate(width + 10, -10);
-      ctx.rotate(2.35 + sway);
-      drawFernFrond(ctx, 175, '#2E5434', '#427047');
-      ctx.rotate(0.28);
-      drawFernFrond(ctx, 130, '#25442A', '#38623D');
-      ctx.restore();
     };
 
-    const drawParticles = () => {
+    const drawParticles = (layer: 'under_snakes' | 'over_snakes') => {
       for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
         const p = particles[i];
         if (!p.active) continue;
+        // Ripples (water splashes & floor taps) sit directly above the water bowl / floor and below snakes
+        const isUnder = p.kind === 'ripple';
+        if (layer === 'under_snakes' && !isUnder) continue;
+        if (layer === 'over_snakes' && isUnder) continue;
         const t = p.age / p.life;
         const alpha = p.kind === 'mote' ? Math.sin(t * Math.PI) * 0.45 : Math.max(0, 1 - t);
 
@@ -996,8 +885,12 @@ export function TerrariumCanvas({
           const sim = simMap.get(snake.id);
           if (sim) activeSpines.push(sim.spine);
         }
-        warper.render(width, height, activeSpines, terrariumSettingsRef.current);
+        warper.render(width, height, activeSpines, terrariumSettingsRef.current, propWarpCapsules);
       }
+
+      // Under-snake dynamic layer: water bowl caustics/shimmer + water splash ripples
+      drawDynamicPropsLayer(elapsedTotal, 'under_snakes');
+      drawParticles('under_snakes');
 
       for (const snake of displayed) {
         const sim = simMap.get(snake.id);
@@ -1016,9 +909,18 @@ export function TerrariumCanvas({
         });
       }
 
-      drawParticles();
-      drawDynamicPropsAndFraming(elapsedTotal);
+      // Over-snake dynamic layer: hearts/sparkles/mist + overhanging swaying foliage
+      drawParticles('over_snakes');
+      drawDynamicPropsLayer(elapsedTotal, 'over_snakes');
       ctx.restore();
+
+      // Fade out the warm earthy cover veil once the first full frame (substrate + walls + props + snakes) is painted
+      if (!readySignaledRef.current && !staticDirty) {
+        readySignaledRef.current = true;
+        window.requestAnimationFrame(() => {
+          if (!disposed) setTerrariumReady(true);
+        });
+      }
     };
 
     // Draw initial frame immediately and subscribe to the single unified master rAF tick
@@ -1097,45 +999,16 @@ export function TerrariumCanvas({
           aria-hidden="true"
         />
       )}
+      {/* Smooth warm-earth fade-in veil: hides initial wood-chip / wall / skin pop-in until Frame 1 is ready */}
+      <div
+        className={`absolute inset-0 pointer-events-none transition-opacity duration-500 ease-out ${
+          terrariumReady ? 'opacity-0' : 'opacity-100'
+        }`}
+        style={{
+          background: 'radial-gradient(ellipse at 38% 35%, #2C2016 0%, #17110C 100%)',
+        }}
+        aria-hidden="true"
+      />
     </div>
   );
-}
-
-function drawFernFrond(
-  ctx: CanvasRenderingContext2D,
-  length: number,
-  darkColor: string,
-  lightColor: string
-): void {
-  ctx.save();
-  ctx.strokeStyle = darkColor;
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.quadraticCurveTo(length * 0.5, -14, length, 0);
-  ctx.stroke();
-
-  const leafletCount = 9;
-  for (let i = 1; i <= leafletCount; i++) {
-    const t = i / (leafletCount + 1);
-    const lx = length * t;
-    const ly = -Math.sin(t * Math.PI) * 7;
-    const leafLen = (1 - t * 0.58) * 34;
-
-    for (const side of [-1, 1]) {
-      ctx.fillStyle = side === 1 ? lightColor : darkColor;
-      ctx.beginPath();
-      ctx.ellipse(
-        lx + 4,
-        ly + side * leafLen * 0.45,
-        leafLen * 0.5,
-        leafLen * 0.19,
-        side * 0.65,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
-    }
-  }
-  ctx.restore();
 }

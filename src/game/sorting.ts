@@ -146,12 +146,14 @@ export function sortParentCandidates(
   candidates: SnakeEntity[],
   mode: ParentSortMode,
   partner: SnakeEntity | null | undefined,
-  discoveredKeys: Set<string>
+  discoveredKeys: Set<string>,
+  precomputedScoreMap?: Map<string, number>
 ): SnakeEntity[] {
   const copy = [...candidates];
 
   if (mode === 'undiscovered') {
-    const scoreMap = buildUndiscoveredChildrenMap(copy, partner, discoveredKeys);
+    const scoreMap =
+      precomputedScoreMap ?? buildUndiscoveredChildrenMap(copy, partner, discoveredKeys);
     return copy.sort((a, b) => {
       // Keep the disabled currently-selected partner at the bottom
       if (partner) {

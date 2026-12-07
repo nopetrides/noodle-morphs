@@ -183,14 +183,6 @@ export function GalleryDrawer({
     return all.filter((d) => d.tags?.includes(morphdexTagFilter));
   }, [discoveries, morphdexSort, morphdexTagFilter]);
 
-  const sireCandidates = useMemo(
-    () => sortParentCandidates(snakes, parentSort, dam, discoveredKeys),
-    [snakes, parentSort, dam, discoveredKeys]
-  );
-  const damCandidates = useMemo(
-    () => sortParentCandidates(snakes, parentSort, sire, discoveredKeys),
-    [snakes, parentSort, sire, discoveredKeys]
-  );
   const sireUndiscoveredMap = useMemo(
     () => buildUndiscoveredChildrenMap(snakes, dam, discoveredKeys, contentFlags, enabledModPacks),
     [snakes, dam, discoveredKeys, contentFlags, enabledModPacks]
@@ -198,6 +190,14 @@ export function GalleryDrawer({
   const damUndiscoveredMap = useMemo(
     () => buildUndiscoveredChildrenMap(snakes, sire, discoveredKeys, contentFlags, enabledModPacks),
     [snakes, sire, discoveredKeys, contentFlags, enabledModPacks]
+  );
+  const sireCandidates = useMemo(
+    () => sortParentCandidates(snakes, parentSort, dam, discoveredKeys, sireUndiscoveredMap),
+    [snakes, parentSort, dam, discoveredKeys, sireUndiscoveredMap]
+  );
+  const damCandidates = useMemo(
+    () => sortParentCandidates(snakes, parentSort, sire, discoveredKeys, damUndiscoveredMap),
+    [snakes, parentSort, sire, discoveredKeys, damUndiscoveredMap]
   );
 
   const breedingPreview = useMemo(

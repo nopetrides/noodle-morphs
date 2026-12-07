@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpDown, CheckCircle2, DollarSign, Eye, Sparkles } from 'lucide-react';
 import { DEFAULT_CONTENT_FLAGS } from '../game/contentFlags';
 import {
@@ -16,7 +16,10 @@ import {
   formatMutationOddsText,
   isLethalSpiderPairing,
   pickSafeMateFor,
+  resolveSkinSpecForPhenotype,
 } from '../game/genetics';
+import { requestSkinAsync } from '../game/renderScheduler';
+import { getDerivedSnakeAnatomyMetrics } from '../game/snakeAnatomyConfig';
 import {
   buildUndiscoveredChildrenMap,
   type ParentSortMode,
@@ -105,6 +108,94 @@ export function HatchRevealModal({
   const [nextDamId, setNextDamId] = useState(dam.id);
   const [parentSort, setParentSort] = useState<ParentSortMode>('undiscovered');
   const [showAllOdds, setShowAllOdds] = useState(false);
+  const [crackingIds, setCrackingIds] = useState<Set<string>>(() => new Set());
+  const skinPrewarmRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Proactively pre-bake all unrevealed egg skins off-thread in the Web Worker while eggs sit unhatched
+  const ensureEggSkinPrewarmed = useCallback(
+    (egg: ClutchEgg, priority: 'high' | 'normal' = 'normal'): Promise<unknown> => {
+      const existing = skinPrewarmRef.current.get(egg.id);
+      if (existing) return existing;
+      const pheno = egg.snake.phenotype;
+      const spec = resolveSkinSpecForPhenotype(pheno);
+      // Match exact miniSkinWidth x 48 dimensions requested by renderProceduralSnake for 238x90 cards (100% cache hit!)
+      const anatomy = getDerivedSnakeAnatomyMetrics();
+      const promise = requestSkinAsync(
+        spec,
+        pheno.palette,
+        pheno.patternRule.variationSeed,
+        anatomy.miniSkinWidth,
+        48,
+        'final',
+        priority
+      ).catch(() => undefined);
+      skinPrewarmRef.current.set(egg.id, promise);
+      return promise;
+    },
+    []
+  );
+
+  useEffect(() => {
+    for (const egg of eggs) {
+      if (!egg.revealed) {
+        void ensureEggSkinPrewarmed(egg, 'normal');
+      }
+    }
+  }, [eggs, ensureEggSkinPrewarmed]);
+
+  const handleCrackAndRevealEgg = useCallback(
+    (egg: ClutchEgg) => {
+      if (egg.revealed || crackingIds.has(egg.id)) return;
+      setCrackingIds((prev) => {
+        const next = new Set(prev);
+        next.add(egg.id);
+        return next;
+      });
+      const skinReady = Promise.race([
+        ensureEggSkinPrewarmed(egg, 'high'),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1400)),
+      ]);
+      const minCrackDelay = new Promise<void>((resolve) => window.setTimeout(resolve, 340));
+      void Promise.all([skinReady, minCrackDelay]).then(() => {
+        if (!mountedRef.current) return;
+        setCrackingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(egg.id);
+          return next;
+        });
+        onRevealEgg(egg.id);
+      });
+    },
+    [crackingIds, ensureEggSkinPrewarmed, onRevealEgg]
+  );
+
+  const handleCrackAndRevealAll = useCallback(() => {
+    const unhatched = eggs.filter((e) => !e.revealed);
+    if (unhatched.length === 0) return;
+    setCrackingIds((prev) => {
+      const next = new Set(prev);
+      for (const e of unhatched) next.add(e.id);
+      return next;
+    });
+    const skinsReady = Promise.race([
+      Promise.all(unhatched.map((e) => ensureEggSkinPrewarmed(e, 'high'))),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 1600)),
+    ]);
+    const minCrackDelay = new Promise<void>((resolve) => window.setTimeout(resolve, 360));
+    void Promise.all([skinsReady, minCrackDelay]).then(() => {
+      if (!mountedRef.current) return;
+      setCrackingIds(new Set());
+      onRevealAll();
+    });
+  }, [eggs, ensureEggSkinPrewarmed, onRevealAll]);
 
   // Include newly hatched (unsold) snakes as selectable parents for the next breeding cycle!
   const selectableParents = useMemo(() => {
@@ -130,22 +221,48 @@ export function HatchRevealModal({
     return merged;
   }, [discoveredKeys, eggs]);
 
-  const sireCandidates = useMemo(
-    () => sortParentCandidates(selectableParents, parentSort, selectedNextDam, effectiveDiscoveredKeys),
-    [selectableParents, parentSort, selectedNextDam, effectiveDiscoveredKeys]
-  );
-  const damCandidates = useMemo(
-    () => sortParentCandidates(selectableParents, parentSort, selectedNextSire, effectiveDiscoveredKeys),
-    [selectableParents, parentSort, selectedNextSire, effectiveDiscoveredKeys]
-  );
-  const sireUndiscoveredMap = useMemo(
-    () => buildUndiscoveredChildrenMap(selectableParents, selectedNextDam, effectiveDiscoveredKeys, contentFlags),
-    [selectableParents, selectedNextDam, effectiveDiscoveredKeys, contentFlags]
-  );
-  const damUndiscoveredMap = useMemo(
-    () => buildUndiscoveredChildrenMap(selectableParents, selectedNextSire, effectiveDiscoveredKeys, contentFlags),
-    [selectableParents, selectedNextSire, effectiveDiscoveredKeys, contentFlags]
-  );
+  // Only compute Next-Pair Punnett-square maps once all eggs are revealed (prevents 4xN main-thread stutter during egg cracking!)
+  const sireUndiscoveredMap = useMemo(() => {
+    if (!allRevealed) return new Map<string, number>();
+    return buildUndiscoveredChildrenMap(
+      selectableParents,
+      selectedNextDam,
+      effectiveDiscoveredKeys,
+      contentFlags
+    );
+  }, [allRevealed, selectableParents, selectedNextDam, effectiveDiscoveredKeys, contentFlags]);
+
+  const damUndiscoveredMap = useMemo(() => {
+    if (!allRevealed) return new Map<string, number>();
+    return buildUndiscoveredChildrenMap(
+      selectableParents,
+      selectedNextSire,
+      effectiveDiscoveredKeys,
+      contentFlags
+    );
+  }, [allRevealed, selectableParents, selectedNextSire, effectiveDiscoveredKeys, contentFlags]);
+
+  const sireCandidates = useMemo(() => {
+    if (!allRevealed) return selectableParents;
+    return sortParentCandidates(
+      selectableParents,
+      parentSort,
+      selectedNextDam,
+      effectiveDiscoveredKeys,
+      sireUndiscoveredMap
+    );
+  }, [allRevealed, selectableParents, parentSort, selectedNextDam, effectiveDiscoveredKeys, sireUndiscoveredMap]);
+
+  const damCandidates = useMemo(() => {
+    if (!allRevealed) return selectableParents;
+    return sortParentCandidates(
+      selectableParents,
+      parentSort,
+      selectedNextSire,
+      effectiveDiscoveredKeys,
+      damUndiscoveredMap
+    );
+  }, [allRevealed, selectableParents, parentSort, selectedNextSire, effectiveDiscoveredKeys, damUndiscoveredMap]);
 
   const fullNextPairPreview = useMemo(() => {
     if (!allRevealed) return [];
@@ -237,10 +354,11 @@ export function HatchRevealModal({
           {!allRevealed && (
             <button
               type="button"
-              onClick={onRevealAll}
-              className="px-4 py-2 rounded-lg bg-[#2E261F] hover:bg-[#3C3127] border border-[#D8BC87]/30 text-xs sm:text-sm font-medium text-[#F0DFC1] transition-colors cursor-pointer whitespace-nowrap"
+              onClick={handleCrackAndRevealAll}
+              disabled={crackingIds.size > 0}
+              className="px-4 py-2 rounded-lg bg-[#2E261F] hover:bg-[#3C3127] disabled:opacity-60 border border-[#D8BC87]/30 text-xs sm:text-sm font-medium text-[#F0DFC1] transition-colors cursor-pointer whitespace-nowrap"
             >
-              Reveal All Eggs
+              {crackingIds.size > 0 ? 'Hatching…' : 'Reveal All Eggs'}
             </button>
           )}
         </div>
@@ -249,43 +367,53 @@ export function HatchRevealModal({
         <div className={`grid ${gridColsClass} gap-4 mt-4`}>
           {eggs.map((egg, index) => {
             if (!egg.revealed) {
+              const isCracking = crackingIds.has(egg.id);
               return (
                 <button
                   key={egg.id}
                   type="button"
-                  onClick={() => onRevealEgg(egg.id)}
+                  onClick={() => handleCrackAndRevealEgg(egg)}
+                  disabled={isCracking}
                   data-testid={`unhatched-egg-${index}`}
-                  className="group relative flex flex-col items-center justify-center min-h-[300px] rounded-xl bg-[#27201A] hover:bg-[#2F2720] border border-[#D8BC87]/25 hover:border-[#E2B86B]/60 p-6 transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#E8BE70]"
+                  className={`group relative flex flex-col items-center justify-center min-h-[300px] rounded-xl bg-[#27201A] hover:bg-[#2F2720] border p-6 transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#E8BE70] ${
+                    isCracking
+                      ? 'border-[#F2C96E]/80 shadow-lg shadow-[#E8BE70]/20'
+                      : 'border-[#D8BC87]/25 hover:border-[#E2B86B]/60'
+                  }`}
                 >
                   <svg
                     viewBox="0 0 110 135"
-                    className="w-24 h-28 mb-4 animate-egg-wiggle"
+                    className={`w-24 h-28 mb-4 ${isCracking ? 'animate-egg-crack' : 'animate-egg-wiggle'}`}
                     aria-hidden="true"
                   >
                     <ellipse cx="55" cy="122" rx="34" ry="8" fill="rgba(0,0,0,0.35)" />
                     <path
                       d="M55 12 C28 12, 16 52, 18 82 C20 108, 36 120, 55 120 C74 120, 90 108, 92 82 C94 52, 82 12, 55 12 Z"
                       fill="#F3EBDD"
-                      stroke="#C4B49A"
+                      stroke={isCracking ? '#E5B95C' : '#C4B49A'}
                       strokeWidth="2.5"
                     />
                     <ellipse cx="42" cy="46" rx="9" ry="18" transform="rotate(-14 42 46)" fill="#FFFDF8" opacity="0.65" />
                     <path
-                      d="M44 58 L54 64 L64 56"
+                      d={
+                        isCracking
+                          ? 'M34 54 L46 63 L55 55 L64 67 L76 58 M55 55 L52 74 L60 84'
+                          : 'M44 58 L54 64 L64 56'
+                      }
                       fill="none"
-                      stroke="#8D7A62"
-                      strokeWidth="2"
+                      stroke={isCracking ? '#D99B38' : '#8D7A62'}
+                      strokeWidth={isCracking ? '2.8' : '2'}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      className="opacity-65 group-hover:opacity-100 transition-opacity"
+                      className={isCracking ? 'opacity-100' : 'opacity-65 group-hover:opacity-100 transition-opacity'}
                     />
                   </svg>
 
                   <span className="font-display text-lg font-semibold text-[#F5EFE4] group-hover:text-[#EBC272] transition-colors">
-                    Hatch Egg {index + 1}
+                    {isCracking ? 'Hatching…' : `Hatch Egg ${index + 1}`}
                   </span>
                   <span className="text-xs text-[#A89A87] mt-1">
-                    Tap to reveal hatchling morph
+                    {isCracking ? 'Shell cracking open!' : 'Tap to reveal hatchling morph'}
                   </span>
                 </button>
               );
@@ -346,7 +474,14 @@ export function HatchRevealModal({
                   </div>
 
                   <div className="mb-2.5 flex justify-center">
-                    <MiniSnakeCanvas phenotype={phenotype} width={238} height={90} animate={!egg.sold} lazy={false} />
+                    <MiniSnakeCanvas
+                      phenotype={phenotype}
+                      width={238}
+                      height={90}
+                      animate={!egg.sold}
+                      lazy={false}
+                      enableMagnifier
+                    />
                   </div>
 
                   <div className="flex items-center gap-1.5 flex-wrap">

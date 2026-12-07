@@ -4,9 +4,16 @@
  * 1-pass GPU-composited basking/ambient lighting configuration & renderer.
  * Zero bitmap or generative art assets required.
  */
+import {
+  DEFAULT_TERRARIUM_PROPS,
+  normalizeTerrariumProps,
+  type TerrariumPropInstance,
+} from './terrariumProps';
 import { SAVED_TERRARIUM_SETTINGS } from './terrariumThemeData';
 
 export const TERRARIUM_SETTINGS_REL_PATH = 'src/game/terrariumThemeData.ts';
+
+export type TerrariumWallStyle = 'raw_rock' | 'cobblestone';
 
 export interface TerrariumSettings {
   // --- Wood Chips / Cypress Mulch Substrate ---
@@ -37,9 +44,11 @@ export interface TerrariumSettings {
   /** Subtle compressed-mulch berm highlight & crease shading (0 .. 1.0) */
   warpRimShading: number;
 
-  // --- Granite Cobble Terrarium Walls & Floor-Seam Occlusion ---
+  // --- Enclosure Walls & Floor-Seam Occlusion ---
   /** Toggle enclosure walls on/off */
   wallEnabled: boolean;
+  /** Wall visual style ('raw_rock' = 4 giant hewn stone slabs, 'cobblestone' = canted granite cobble courses) */
+  wallStyle: TerrariumWallStyle;
   /** Wall thickness / distance from screen edge in logical px (0 .. 96); also bounds snake movement */
   wallThickness: number;
   /** Light granite stone face hex */
@@ -86,9 +95,15 @@ export interface TerrariumSettings {
   nightTintColor: string;
   /** Edge vignette strength (0 .. 0.80) */
   vignetteStrength: number;
+
+  // --- Placed Terrarium Props & Decor (Shared Base Object + Derived Types) ---
+  props: TerrariumPropInstance[];
 }
 
-export const DEFAULT_TERRARIUM_SETTINGS: TerrariumSettings = { ...SAVED_TERRARIUM_SETTINGS };
+export const DEFAULT_TERRARIUM_SETTINGS: TerrariumSettings = {
+  ...SAVED_TERRARIUM_SETTINGS,
+  props: normalizeTerrariumProps(SAVED_TERRARIUM_SETTINGS.props ?? DEFAULT_TERRARIUM_PROPS),
+};
 
 const HEX_RE = /^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$/;
 
@@ -100,12 +115,24 @@ export function validateTerrariumSettings(
   }
   const input = raw as Record<string, unknown>;
   const errors: string[] = [];
-  const merged: Record<string, unknown> = { ...DEFAULT_TERRARIUM_SETTINGS };
+  const merged: Record<string, unknown> = {
+    ...DEFAULT_TERRARIUM_SETTINGS,
+    props: DEFAULT_TERRARIUM_SETTINGS.props.map((p) => ({ ...p })),
+  };
 
   for (const [key, defVal] of Object.entries(DEFAULT_TERRARIUM_SETTINGS)) {
     if (!(key in input)) continue;
     const val = input[key];
-    if (typeof defVal === 'boolean') {
+    if (key === 'props') {
+      if (!Array.isArray(val)) errors.push('props must be an array.');
+      else merged.props = normalizeTerrariumProps(val);
+    } else if (key === 'wallStyle') {
+      if (val !== 'raw_rock' && val !== 'cobblestone') {
+        errors.push('wallStyle must be "raw_rock" or "cobblestone".');
+      } else {
+        merged.wallStyle = val;
+      }
+    } else if (typeof defVal === 'boolean') {
       if (typeof val !== 'boolean') errors.push(`${key} must be a boolean.`);
       else merged[key] = val;
     } else if (typeof defVal === 'number') {
@@ -148,7 +175,13 @@ function loadInitialSettings(): TerrariumSettings {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_TERRARIUM_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<TerrariumSettings>;
-    return { ...DEFAULT_TERRARIUM_SETTINGS, ...parsed };
+    return {
+      ...DEFAULT_TERRARIUM_SETTINGS,
+      ...parsed,
+      props: parsed.props
+        ? normalizeTerrariumProps(parsed.props)
+        : DEFAULT_TERRARIUM_SETTINGS.props.map((p) => ({ ...p })),
+    };
   } catch {
     return { ...DEFAULT_TERRARIUM_SETTINGS };
   }
@@ -414,11 +447,265 @@ export function buildTerrariumLightingStyles(
   };
 }
 
+function hash2D(ix: number, iy: number, seed: number): number {
+  let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) | 0;
+  n = Math.imul(n, 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function valueNoise2D(x: number, y: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hash2D(ix, iy, seed);
+  const b = hash2D(ix + 1, iy, seed);
+  const c = hash2D(ix, iy + 1, seed);
+  const d = hash2D(ix + 1, iy + 1, seed);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
 /**
- * Pure-math procedural Granite Cobble enclosure walls rendered at a harsh ~80° canted
- * oblique perspective (4 trapezoidal wall faces meeting at 45° miter corners with
- * perspective-foreshortened running-bond ashlar/cobble courses + wall-to-floor occlusion).
- * Baked once into `staticCanvasRef` (0.00 ms/frame during animation).
+ * Multi-octave ridged-multifractal + domain-warped craggy rock heightfield in [0, 1].
+ * Produces natural weathered reptile faux-rock cliff folds, crevices, and porous micro-grain.
+ */
+function sampleCraggyRockHeight(
+  u: number,
+  v: number,
+  seed: number,
+  creviceStrength: number,
+  grainStrength: number
+): number {
+  // Organic domain warp bends ridges into natural jagged folds & diagonal fissures
+  const wx = (valueNoise2D(u * 0.85, v * 0.85, seed + 11) - 0.5) * 1.45;
+  const wy = (valueNoise2D(u * 0.85 + 7.3, v * 0.85 - 4.1, seed + 29) - 0.5) * 1.35;
+  const su = u + wx;
+  const sv = v + wy;
+
+  // 3 octaves of ridged multifractal (1 - |2n - 1|) for sharp craggy cliff ledges & crevices
+  const n1 = valueNoise2D(su * 1.1, sv * 1.35, seed + 53);
+  const r1 = 1 - Math.abs(n1 * 2 - 1);
+  const n2 = valueNoise2D(su * 2.4 + 3.1, sv * 2.8 - 1.7, seed + 97);
+  const r2 = 1 - Math.abs(n2 * 2 - 1);
+  const n3 = valueNoise2D(su * 5.2 - 2.4, sv * 5.8 + 5.1, seed + 149);
+  const r3 = 1 - Math.abs(n3 * 2 - 1);
+
+  // Broad rock mass swell
+  const mass = valueNoise2D(u * 0.45 + 1.9, v * 0.55 - 2.7, seed + 193);
+
+  // Sharpen crevices when creviceStrength is higher
+  const r1Sharp = Math.pow(r1, 1.35 + creviceStrength * 0.45);
+  const r2Sharp = Math.pow(r2, 1.45 + creviceStrength * 0.35);
+
+  // Porous weathered micro-grain (like dry-brushed faux rock foam)
+  const micro = (valueNoise2D(u * 13.5, v * 15.0, seed + 251) - 0.5) * 0.18 * grainStrength;
+
+  return clamp(mass * 0.28 + r1Sharp * 0.42 + r2Sharp * 0.24 + r3 * 0.14 + micro, 0, 1);
+}
+
+/**
+ * Renders 4 continuous craggy, weathered faux-rock enclosure wall faces using a normal-mapped
+ * ridged-multifractal heightmap baked once to an offscreen ImageData buffer (0.00 ms/frame).
+ */
+function renderRawRockWalls(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  wallT: number,
+  settings: TerrariumSettings
+): void {
+  if (typeof document === 'undefined') return;
+  const bw = Math.max(4, Math.round(width));
+  const bh = Math.max(4, Math.round(height));
+  const off = document.createElement('canvas');
+  off.width = bw;
+  off.height = bh;
+  const octx = off.getContext('2d');
+  if (!octx) return;
+
+  const img = octx.createImageData(bw, bh);
+  const data = img.data;
+
+  const darkRgb = hexToRgb(settings.wallDarkHex || '#3F3D39');
+  const midRgb = hexToRgb(settings.wallMidHex || '#63605A');
+  const lightRgb = hexToRgb(settings.wallLightHex || '#8C8982');
+  const mortarRgb = hexToRgb(settings.wallMortarHex || '#1C1A18');
+
+  const seed = Math.round(settings.wallSeed || 77);
+  const scalePx = clamp(settings.wallCobbleScale ?? 20, 6, 120);
+  const crevice = clamp((settings.wallMortarWidth ?? 2.0) / 3.0, 0.1, 2.8);
+  const grain = clamp(settings.wallSpeckleStrength ?? 0.65, 0, 1.5);
+  const relief = 2.6 + clamp(settings.wallBevelStrength ?? 0.6, 0, 2.0) * 5.4;
+  const occDepth = clamp(settings.wallOcclusionDepth ?? 30, 0, Math.min(bw, bh) * 0.45);
+  const occOp = clamp(settings.wallOcclusionOpacity ?? 0.62, 0, 0.95);
+
+  // Organic craggy rock protrusion along the inner floor edge (always >= 0.85 * wallT; shadow hugs exact contour!)
+  const maxJut = Math.min(10, wallT * 0.28);
+  const outerPad = Math.ceil(wallT + maxJut + occDepth + 4);
+
+  // Overhead slightly top-left directional light vector (normalized)
+  const lx = -0.42;
+  const ly = -0.52;
+  const lz = 0.744;
+
+  // Evaluate only pixels inside the outer rock-wall + occlusion band (skips the interior!)
+  const sampleBand = (
+    px: number,
+    py: number
+  ): { h: number; vNorm: number; faceBias: number; cornerDist: number } => {
+    const dTop = py;
+    const dBot = bh - 1 - py;
+    const dLeft = px;
+    const dRight = bw - 1 - px;
+
+    // Pick closest wall face (and second-closest distance for smooth inner-corner AO!)
+    let minD = dTop;
+    let secondD = dBot;
+    let face = 0; // 0=top, 1=bottom, 2=left, 3=right
+    const dists = [dTop, dBot, dLeft, dRight];
+    minD = dists[0];
+    secondD = Infinity;
+    for (let i = 1; i < 4; i++) {
+      if (dists[i] < minD) {
+        secondD = minD;
+        minD = dists[i];
+        face = i;
+      } else if (dists[i] < secondD) {
+        secondD = dists[i];
+      }
+    }
+
+    const vNorm = minD / Math.max(1, wallT);
+    // Harsh ~80° canted perspective foreshortening: stretches steeply along wall depth
+    const vPersp = Math.pow(Math.max(0, vNorm), 0.62) * (wallT / scalePx) * 1.95;
+
+    // Map along-wall coordinate with perspective convergence toward tank center
+    const tConv = clamp(vNorm, 0, 1.3);
+    let uCoord = 0;
+    let faceSeed = seed;
+    let faceBias = 1.0;
+
+    if (face === 0) {
+      const span = Math.max(1, bw - 2 * wallT * tConv);
+      uCoord = ((px - wallT * tConv) / span) * (bw / scalePx) * 0.52;
+      faceSeed = seed + 101;
+      faceBias = 1.08;
+    } else if (face === 1) {
+      const span = Math.max(1, bw - 2 * wallT * tConv);
+      uCoord = ((px - wallT * tConv) / span) * (bw / scalePx) * 0.52;
+      faceSeed = seed + 307;
+      faceBias = 0.86;
+    } else if (face === 2) {
+      const span = Math.max(1, bh - 2 * wallT * tConv);
+      uCoord = ((py - wallT * tConv) / span) * (bh / scalePx) * 0.52;
+      faceSeed = seed + 613;
+      faceBias = 1.02;
+    } else {
+      const span = Math.max(1, bh - 2 * wallT * tConv);
+      uCoord = ((py - wallT * tConv) / span) * (bh / scalePx) * 0.52;
+      faceSeed = seed + 919;
+      faceBias = 0.9;
+    }
+
+    const h = sampleCraggyRockHeight(uCoord, vPersp, faceSeed, crevice, grain);
+    return { h, vNorm, faceBias, cornerDist: secondD };
+  };
+
+  for (let py = 0; py < bh; py++) {
+    const inTopOrBot = py < outerPad || py >= bh - outerPad;
+    for (let px = 0; px < bw; px++) {
+      if (!inTopOrBot && px >= outerPad && px < bw - outerPad) {
+        px = bw - outerPad - 1;
+        continue;
+      }
+
+      const c = sampleBand(px, py);
+      // Organic craggy rock inner silhouette: ridges jut smoothly outward from wallT
+      const edgeLimit = 1.0 + (c.h - 0.45) * (maxJut / Math.max(1, wallT)) * 1.8;
+      const distPastRockPx = (c.vNorm - edgeLimit) * wallT;
+
+      // Pixel lies on the substrate side of the jagged rock edge -> contour-hugging fake occlusion shadow!
+      if (distPastRockPx > 0) {
+        if (occDepth <= 0.5 || occOp <= 0.01 || distPastRockPx >= occDepth) continue;
+        const u = distPastRockPx / occDepth;
+        // Tight dark contact crease right against the jagged rock face, tapering softly onto the wood chips
+        let shadowAlpha = Math.pow(1 - u, 2.15) * occOp;
+        // Soft extra corner AO where two walls meet
+        const cornerPastPx = Math.max(0, c.cornerDist - wallT);
+        if (cornerPastPx < occDepth * 1.2) {
+          const cu = cornerPastPx / (occDepth * 1.2);
+          shadowAlpha = clamp(shadowAlpha + Math.pow(1 - cu, 2.0) * occOp * 0.35, 0, 0.95);
+        }
+        const a = Math.round(clamp(shadowAlpha, 0, 0.95) * 255);
+        if (a <= 0) continue;
+        const idx = (py * bw + px) * 4;
+        data[idx] = 10;
+        data[idx + 1] = 7;
+        data[idx + 2] = 5;
+        data[idx + 3] = a;
+        continue;
+      }
+
+      // Finite-difference surface normal for sharp 3D craggy rock relief
+      const hx = sampleBand(Math.min(bw - 1, px + 1), py).h;
+      const hy = sampleBand(px, Math.min(bh - 1, py + 1)).h;
+      const nx = (c.h - hx) * relief;
+      const ny = (c.h - hy) * relief;
+      const invLen = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+      const ndotl = clamp((nx * lx + ny * ly + lz) * invLen, 0, 1);
+
+      // Ambient occlusion in deep crevices + vertical plunge darkening toward substrate floor
+      const creviceAo = clamp(0.28 + Math.pow(c.h, 0.85) * 0.85, 0.18, 1.0);
+      const plungeNorm = clamp(c.vNorm / Math.max(0.2, edgeLimit), 0, 1);
+      const plungeShade = 1 - Math.pow(plungeNorm, 1.55) * (0.48 + occOp * 0.25);
+
+      // Dry-brush highlight boost on raised craggy ridges catching grazing light
+      const dryBrush = Math.pow(clamp(c.h * ndotl, 0, 1), 2.1) * (0.28 + grain * 0.25);
+
+      // Map combined rock value across mortar -> dark -> mid -> light
+      const tone = clamp(c.h * 0.65 + ndotl * 0.45 + dryBrush * 0.35 - 0.14, 0, 1);
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      if (tone < 0.28) {
+        const k = tone / 0.28;
+        r = mortarRgb[0] + (darkRgb[0] - mortarRgb[0]) * k;
+        g = mortarRgb[1] + (darkRgb[1] - mortarRgb[1]) * k;
+        b = mortarRgb[2] + (darkRgb[2] - mortarRgb[2]) * k;
+      } else if (tone < 0.66) {
+        const k = (tone - 0.28) / 0.38;
+        r = darkRgb[0] + (midRgb[0] - darkRgb[0]) * k;
+        g = darkRgb[1] + (midRgb[1] - darkRgb[1]) * k;
+        b = darkRgb[2] + (midRgb[2] - darkRgb[2]) * k;
+      } else {
+        const k = (tone - 0.66) / 0.34;
+        r = midRgb[0] + (lightRgb[0] - midRgb[0]) * k;
+        g = midRgb[1] + (lightRgb[1] - midRgb[1]) * k;
+        b = midRgb[2] + (lightRgb[2] - midRgb[2]) * k;
+      }
+
+      // Soft anti-aliased edge blend right at the rock-to-shadow contact seam (last 1.5px of rock)
+      const edgeSeamDarken = distPastRockPx > -1.5 ? 0.65 : 1.0;
+      const mult = c.faceBias * creviceAo * plungeShade * edgeSeamDarken * (0.68 + ndotl * 0.56);
+      const idx = (py * bw + px) * 4;
+      data[idx] = clamp(Math.round(r * mult + dryBrush * 48), 0, 255);
+      data[idx + 1] = clamp(Math.round(g * mult + dryBrush * 45), 0, 255);
+      data[idx + 2] = clamp(Math.round(b * mult + dryBrush * 40), 0, 255);
+      data[idx + 3] = 255;
+    }
+  }
+
+  octx.putImageData(img, 0, 0);
+  ctx.drawImage(off, 0, 0, width, height);
+}
+
+/**
+ * Pure-math procedural enclosure walls rendered at a harsh ~80° canted oblique perspective
+ * ('raw_rock' = craggy normal-mapped faux-rock cliff faces, 'cobblestone' = canted granite cobble courses)
+ * + baked wall-to-floor ambient occlusion. Baked once into `staticCanvasRef` (0.00 ms/frame).
  */
 export function renderProceduralTerrariumWalls(
   ctx: CanvasRenderingContext2D,
@@ -429,6 +716,12 @@ export function renderProceduralTerrariumWalls(
   if (!settings.wallEnabled) return;
   const wallT = clamp(settings.wallThickness ?? 40, 0, Math.min(width, height) * 0.35);
   if (wallT <= 0.5) return;
+
+  // Raw Rock Slabs renders both the jagged rock face AND its exact contour-hugging occlusion in one pass (zero gap!)
+  if ((settings.wallStyle ?? 'raw_rock') === 'raw_rock') {
+    renderRawRockWalls(ctx, width, height, wallT, settings);
+    return;
+  }
 
   const innerX = wallT;
   const innerY = wallT;
@@ -491,16 +784,16 @@ export function renderProceduralTerrariumWalls(
     ctx.restore();
   }
 
-  // 2. Render each of the 4 canted trapezoidal wall faces with harsh ~80° perspective foreshortening
+  // 2. Render canted Granite Cobble wall faces
   const rng = makeRng((settings.wallSeed || 77) + 9013);
   const darkRgb = hexToRgb(settings.wallDarkHex || '#41464C');
   const midRgb = hexToRgb(settings.wallMidHex || '#666C73');
   const lightRgb = hexToRgb(settings.wallLightHex || '#8F959C');
   const mortarHex = settings.wallMortarHex || '#1C1E22';
-  const cobbleScale = clamp(settings.wallCobbleScale ?? 24, 10, 48);
-  const mortarW = clamp(settings.wallMortarWidth ?? 2.0, 0.4, 5.0);
-  const speckle = clamp(settings.wallSpeckleStrength ?? 0.65, 0, 1);
-  const bevel = clamp(settings.wallBevelStrength ?? 0.6, 0, 1);
+  const cobbleScale = clamp(settings.wallCobbleScale ?? 24, 6, 120);
+  const mortarW = clamp(settings.wallMortarWidth ?? 2.0, 0.4, 8.0);
+  const speckle = clamp(settings.wallSpeckleStrength ?? 0.65, 0, 1.5);
+  const bevel = clamp(settings.wallBevelStrength ?? 0.6, 0, 2.0);
 
   interface WallFace {
     o0x: number;
@@ -556,102 +849,237 @@ export function renderProceduralTerrariumWalls(
     ctx.closePath();
     ctx.clip();
 
-    // Recessed dark mortar backing
-    ctx.fillStyle = mortarHex;
-    ctx.fillRect(0, 0, width, height);
+    if ((settings.wallStyle ?? 'raw_rock') === 'raw_rock') {
+      // --- RAW ROCK SLAB STYLE: 1 giant continuous hewn monolith per wall face ---
+      const [midTopX, midTopY] = project(0.5, 0);
+      const [midBotX, midBotY] = project(0.5, 1);
 
-    const mortarV = clamp(mortarW / Math.max(8, wallT), 0.015, 0.14) * 0.5;
-    const mortarU = clamp(mortarW / Math.max(40, face.outerLen), 0.0005, 0.015) * 0.5;
+      const shadedRgb = (rgb: [number, number, number], mult: number): [number, number, number] => [
+        clamp(Math.round(rgb[0] * mult), 0, 255),
+        clamp(Math.round(rgb[1] * mult), 0, 255),
+        clamp(Math.round(rgb[2] * mult), 0, 255),
+      ];
 
-    // Draw running-bond interlocking Granite Cobble courses from top rim (c=0) down to floor (c=courses-1)
-    for (let c = 0; c < courses; c++) {
-      const v0 = c / courses + mortarV;
-      const v1 = (c + 1) / courses - mortarV;
-      if (v1 <= v0) continue;
+      // Base continuous stone slab gradient from bright top rim down into deep shaded floor seam
+      const slabGrad = ctx.createLinearGradient(midTopX, midTopY, midBotX, midBotY);
+      slabGrad.addColorStop(0, mixRgbStr(shadedRgb(lightRgb, face.lightBias), [245, 240, 232], 0.12 * bevel));
+      slabGrad.addColorStop(0.38, mixRgbStr(shadedRgb(midRgb, face.lightBias), shadedRgb(lightRgb, face.lightBias), 0.25));
+      slabGrad.addColorStop(0.8, mixRgbStr(shadedRgb(darkRgb, face.lightBias), shadedRgb(midRgb, face.lightBias), 0.2));
+      slabGrad.addColorStop(1, mixRgbStr(shadedRgb(darkRgb, face.lightBias * 0.65), [10, 9, 8], 0.45));
+      ctx.fillStyle = slabGrad;
+      ctx.fillRect(0, 0, width, height);
 
-      const vMid = (v0 + v1) * 0.5;
-      const depthShade = 1 - foreshorten(vMid) * 0.42; // plunges smoothly into shadow toward floor
-      const approxCols = Math.max(4, Math.round(face.outerLen / (cobbleScale * 1.15)));
-      const avgDu = 1 / approxCols;
-      // Running-bond stagger on alternating courses (matches Cobblestone gene!)
-      let uCursor = (c & 1) === 1 ? -avgDu * 0.48 : -avgDu * 0.12;
+      // Broad undulating chiseled stone planes / rock-face facets along the monolith
+      const facetCount = Math.max(4, Math.round(face.outerLen / (cobbleScale * 5.2)));
+      const phaseA = rng() * Math.PI * 2;
+      const phaseB = rng() * Math.PI * 2;
+      for (let k = 0; k < facetCount; k++) {
+        const uCenter = (k + 0.5) / facetCount + (rng() - 0.5) * 0.08;
+        const uHalf = (0.45 + rng() * 0.55) / facetCount;
+        const vTop = rng() * 0.25;
+        const vBot = Math.min(1, vTop + 0.45 + rng() * 0.55);
+        const p0 = project(uCenter - uHalf, vTop);
+        const p1 = project(uCenter + uHalf * 0.85, vTop + 0.06);
+        const p2 = project(uCenter + uHalf, vBot);
+        const p3 = project(uCenter - uHalf * 0.9, vBot - 0.04);
 
-      while (uCursor < 1.04) {
-        const spanU = avgDu * (0.72 + rng() * 0.56);
-        const u0 = uCursor + mortarU;
-        const u1 = uCursor + spanU - mortarU;
-        uCursor += spanU;
-        if (u1 <= u0) continue;
-
-        // Slight hand-cut stone irregularity at each of the 4 corners
-        const jU = avgDu * 0.05;
-        const jV = (1 / courses) * 0.055;
-        const pTL = project(u0 + (rng() - 0.5) * jU, v0 + (rng() - 0.5) * jV);
-        const pTR = project(u1 + (rng() - 0.5) * jU, v0 + (rng() - 0.5) * jV);
-        const pBR = project(u1 + (rng() - 0.5) * jU, v1 + (rng() - 0.5) * jV);
-        const pBL = project(u0 + (rng() - 0.5) * jU, v1 + (rng() - 0.5) * jV);
-
-        // Per-stone Cobblestone/Granite value variation modulated by face angle & depth
-        const tone = rng();
-        const rawRgb: [number, number, number] =
-          tone < 0.5
-            ? [
-                darkRgb[0] + (midRgb[0] - darkRgb[0]) * (tone * 2),
-                darkRgb[1] + (midRgb[1] - darkRgb[1]) * (tone * 2),
-                darkRgb[2] + (midRgb[2] - darkRgb[2]) * (tone * 2),
-              ]
-            : [
-                midRgb[0] + (lightRgb[0] - midRgb[0]) * ((tone - 0.5) * 2),
-                midRgb[1] + (lightRgb[1] - midRgb[1]) * ((tone - 0.5) * 2),
-                midRgb[2] + (lightRgb[2] - midRgb[2]) * ((tone - 0.5) * 2),
-              ];
-        const shade = face.lightBias * depthShade;
-        const stoneRgb: [number, number, number] = [
-          clamp(Math.round(rawRgb[0] * shade), 0, 255),
-          clamp(Math.round(rawRgb[1] * shade), 0, 255),
-          clamp(Math.round(rawRgb[2] * shade), 0, 255),
-        ];
-
+        const isLightFacet = rng() > 0.48;
         ctx.beginPath();
-        ctx.moveTo(pTL[0], pTL[1]);
-        ctx.lineTo(pTR[0], pTR[1]);
-        ctx.lineTo(pBR[0], pBR[1]);
-        ctx.lineTo(pBL[0], pBL[1]);
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.lineTo(p2[0], p2[1]);
+        ctx.lineTo(p3[0], p3[1]);
         ctx.closePath();
-
-        // Directional stone-face gradient (catches overhead grazing light on the upper rim of each block)
-        const sg = ctx.createLinearGradient(pTL[0], pTL[1], pBR[0], pBR[1]);
-        sg.addColorStop(0, mixRgbStr(stoneRgb, [255, 252, 245], 0.16 * bevel));
-        sg.addColorStop(0.55, `rgb(${stoneRgb[0]},${stoneRgb[1]},${stoneRgb[2]})`);
-        sg.addColorStop(1, mixRgbStr(stoneRgb, [10, 11, 13], 0.34));
-        ctx.fillStyle = sg;
+        ctx.fillStyle = isLightFacet
+          ? mixRgbStr(lightRgb, [255, 250, 240], 0.22, 0.14 + 0.1 * bevel)
+          : mixRgbStr(darkRgb, [12, 11, 10], 0.5, 0.22);
         ctx.fill();
+      }
 
-        // Granite mineral speckles (quartz light flecks + dark biotite flecks)
-        if (speckle > 0.02) {
-          const fleckCount = Math.max(2, Math.round(5 * speckle * (1 - vMid * 0.4)));
-          for (let f = 0; f < fleckCount; f++) {
-            const fu = u0 + rng() * (u1 - u0);
-            const fv = v0 + rng() * (v1 - v0);
-            const [fx, fy] = project(fu, fv);
-            const fw = 0.8 + rng() * 1.4;
-            const fh = 0.7 + rng() * 1.1;
-            ctx.fillStyle =
-              rng() > 0.45
-                ? mixRgbStr(lightRgb, [242, 244, 246], 0.45, speckle * 0.42 * depthShade)
-                : mixRgbStr(darkRgb, [10, 11, 13], 0.65, speckle * 0.52);
-            ctx.fillRect(fx, fy, fw, fh);
-          }
+      // Continuous foreshortened sedimentary strata bands & natural fracture veins across the entire slab
+      const strataCount = Math.max(3, Math.min(8, Math.round((wallT / Math.max(10, cobbleScale)) * 2.4)));
+      const steps = Math.max(18, Math.round(face.outerLen / 34));
+      for (let sIdx = 0; sIdx < strataCount; sIdx++) {
+        const vBase = (sIdx + 0.45 + (rng() - 0.5) * 0.35) / strataCount;
+        const amp = (0.04 + rng() * 0.05) / Math.max(1, strataCount * 0.35);
+        const freqA = 3.5 + rng() * 4.5;
+        const freqB = 9.0 + rng() * 7.0;
+        const pA = phaseA + sIdx * 1.7;
+        const pB = phaseB + sIdx * 2.3;
+
+        // Subtle dark fissure line
+        ctx.beginPath();
+        for (let st = 0; st <= steps; st++) {
+          const u = st / steps;
+          const vWave = clamp(
+            vBase + Math.sin(u * freqA + pA) * amp + Math.cos(u * freqB + pB) * amp * 0.45,
+            0.02,
+            0.98
+          );
+          const [px, py] = project(u, vWave);
+          if (st === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
         }
+        ctx.strokeStyle = mixRgbStr(darkRgb, [10, 9, 8], 0.72, 0.32 + mortarW * 0.08);
+        ctx.lineWidth = Math.max(0.8, mortarW * 0.65 * (1 - vBase * 0.45));
+        ctx.stroke();
 
-        // Crisp upper-edge chisel highlight catching overhead light on each canted block
-        if (bevel > 0.02) {
+        // Catch-light along the upper ridge of the strata shelf
+        if (bevel > 0.04) {
+          ctx.beginPath();
+          for (let st = 0; st <= steps; st++) {
+            const u = st / steps;
+            const vWave = clamp(
+              vBase - 0.025 + Math.sin(u * freqA + pA) * amp + Math.cos(u * freqB + pB) * amp * 0.45,
+              0.01,
+              0.97
+            );
+            const [px, py] = project(u, vWave);
+            if (st === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.strokeStyle = mixRgbStr(lightRgb, [255, 250, 242], 0.35, bevel * 0.24 * (1 - vBase * 0.5));
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        }
+      }
+
+      // A few organic diagonal hairline stress fractures across the rock face
+      const crackCount = Math.max(2, Math.round(face.outerLen / 220));
+      for (let cr = 0; cr < crackCount; cr++) {
+        let cu = 0.08 + rng() * 0.84;
+        let cv = rng() * 0.2;
+        ctx.beginPath();
+        const [sx, sy] = project(cu, cv);
+        ctx.moveTo(sx, sy);
+        const segs = 4;
+        for (let sg = 1; sg <= segs; sg++) {
+          cu = clamp(cu + (rng() - 0.5) * 0.06, 0.01, 0.99);
+          cv = clamp(cv + (0.16 + rng() * 0.16), 0, 0.98);
+          const [nx, ny] = project(cu, cv);
+          ctx.lineTo(nx, ny);
+        }
+        ctx.strokeStyle = mixRgbStr(darkRgb, [8, 7, 6], 0.78, 0.44);
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+
+      // Rich continuous granite mineral grain speckles across the monolith
+      if (speckle > 0.02) {
+        const fleckCount = Math.min(700, Math.round((face.outerLen * wallT) / 95 * speckle));
+        for (let f = 0; f < fleckCount; f++) {
+          const fu = rng();
+          const fv = rng();
+          const [fx, fy] = project(fu, fv);
+          const depthAtten = 1 - foreshorten(fv) * 0.45;
+          const fw = 0.8 + rng() * 1.6;
+          const fh = 0.6 + rng() * 1.1;
+          ctx.fillStyle =
+            rng() > 0.46
+              ? mixRgbStr(lightRgb, [244, 245, 248], 0.45, speckle * 0.36 * depthAtten)
+              : mixRgbStr(darkRgb, [10, 11, 13], 0.68, speckle * 0.48);
+          ctx.fillRect(fx, fy, fw, fh);
+        }
+      }
+    } else {
+      // --- GRANITE COBBLE STYLE (saved preset): running-bond interlocking cut stones ---
+      // Recessed dark mortar backing
+      ctx.fillStyle = mortarHex;
+      ctx.fillRect(0, 0, width, height);
+
+      const mortarV = clamp(mortarW / Math.max(8, wallT), 0.015, 0.14) * 0.5;
+      const mortarU = clamp(mortarW / Math.max(40, face.outerLen), 0.0005, 0.015) * 0.5;
+
+      // Draw running-bond interlocking Granite Cobble courses from top rim (c=0) down to floor (c=courses-1)
+      for (let c = 0; c < courses; c++) {
+        const v0 = c / courses + mortarV;
+        const v1 = (c + 1) / courses - mortarV;
+        if (v1 <= v0) continue;
+
+        const vMid = (v0 + v1) * 0.5;
+        const depthShade = 1 - foreshorten(vMid) * 0.42; // plunges smoothly into shadow toward floor
+        const approxCols = Math.max(4, Math.round(face.outerLen / (cobbleScale * 1.15)));
+        const avgDu = 1 / approxCols;
+        // Running-bond stagger on alternating courses (matches Cobblestone gene!)
+        let uCursor = (c & 1) === 1 ? -avgDu * 0.48 : -avgDu * 0.12;
+
+        while (uCursor < 1.04) {
+          const spanU = avgDu * (0.72 + rng() * 0.56);
+          const u0 = uCursor + mortarU;
+          const u1 = uCursor + spanU - mortarU;
+          uCursor += spanU;
+          if (u1 <= u0) continue;
+
+          // Slight hand-cut stone irregularity at each of the 4 corners
+          const jU = avgDu * 0.05;
+          const jV = (1 / courses) * 0.055;
+          const pTL = project(u0 + (rng() - 0.5) * jU, v0 + (rng() - 0.5) * jV);
+          const pTR = project(u1 + (rng() - 0.5) * jU, v0 + (rng() - 0.5) * jV);
+          const pBR = project(u1 + (rng() - 0.5) * jU, v1 + (rng() - 0.5) * jV);
+          const pBL = project(u0 + (rng() - 0.5) * jU, v1 + (rng() - 0.5) * jV);
+
+          // Per-stone Cobblestone/Granite value variation modulated by face angle & depth
+          const tone = rng();
+          const rawRgb: [number, number, number] =
+            tone < 0.5
+              ? [
+                  darkRgb[0] + (midRgb[0] - darkRgb[0]) * (tone * 2),
+                  darkRgb[1] + (midRgb[1] - darkRgb[1]) * (tone * 2),
+                  darkRgb[2] + (midRgb[2] - darkRgb[2]) * (tone * 2),
+                ]
+              : [
+                  midRgb[0] + (lightRgb[0] - midRgb[0]) * ((tone - 0.5) * 2),
+                  midRgb[1] + (lightRgb[1] - midRgb[1]) * ((tone - 0.5) * 2),
+                  midRgb[2] + (lightRgb[2] - midRgb[2]) * ((tone - 0.5) * 2),
+                ];
+          const shade = face.lightBias * depthShade;
+          const stoneRgb: [number, number, number] = [
+            clamp(Math.round(rawRgb[0] * shade), 0, 255),
+            clamp(Math.round(rawRgb[1] * shade), 0, 255),
+            clamp(Math.round(rawRgb[2] * shade), 0, 255),
+          ];
+
           ctx.beginPath();
           ctx.moveTo(pTL[0], pTL[1]);
           ctx.lineTo(pTR[0], pTR[1]);
-          ctx.strokeStyle = mixRgbStr(lightRgb, [255, 250, 242], 0.38, bevel * 0.42 * depthShade);
-          ctx.lineWidth = 1.0;
-          ctx.stroke();
+          ctx.lineTo(pBR[0], pBR[1]);
+          ctx.lineTo(pBL[0], pBL[1]);
+          ctx.closePath();
+
+          // Directional stone-face gradient (catches overhead grazing light on the upper rim of each block)
+          const sg = ctx.createLinearGradient(pTL[0], pTL[1], pBR[0], pBR[1]);
+          sg.addColorStop(0, mixRgbStr(stoneRgb, [255, 252, 245], 0.16 * bevel));
+          sg.addColorStop(0.55, `rgb(${stoneRgb[0]},${stoneRgb[1]},${stoneRgb[2]})`);
+          sg.addColorStop(1, mixRgbStr(stoneRgb, [10, 11, 13], 0.34));
+          ctx.fillStyle = sg;
+          ctx.fill();
+
+          // Granite mineral speckles (quartz light flecks + dark biotite flecks)
+          if (speckle > 0.02) {
+            const fleckCount = Math.max(2, Math.round(5 * speckle * (1 - vMid * 0.4)));
+            for (let f = 0; f < fleckCount; f++) {
+              const fu = u0 + rng() * (u1 - u0);
+              const fv = v0 + rng() * (v1 - v0);
+              const [fx, fy] = project(fu, fv);
+              const fw = 0.8 + rng() * 1.4;
+              const fh = 0.7 + rng() * 1.1;
+              ctx.fillStyle =
+                rng() > 0.45
+                  ? mixRgbStr(lightRgb, [242, 244, 246], 0.45, speckle * 0.42 * depthShade)
+                  : mixRgbStr(darkRgb, [10, 11, 13], 0.65, speckle * 0.52);
+              ctx.fillRect(fx, fy, fw, fh);
+            }
+          }
+
+          // Crisp upper-edge chisel highlight catching overhead light on each canted block
+          if (bevel > 0.02) {
+            ctx.beginPath();
+            ctx.moveTo(pTL[0], pTL[1]);
+            ctx.lineTo(pTR[0], pTR[1]);
+            ctx.strokeStyle = mixRgbStr(lightRgb, [255, 250, 242], 0.38, bevel * 0.42 * depthShade);
+            ctx.lineWidth = 1.0;
+            ctx.stroke();
+          }
         }
       }
     }
